@@ -177,7 +177,6 @@ export function BaseLayout({
         <title>{pageTitle}</title>
         <meta name="description" content={pageDesc} />
         <link rel="canonical" href={canonicalUrl} />
-        <link rel="me" href="https://tech.lgbt/@hydroakri" />
         <meta property="og:site_name" content={site.siteName} />
         <meta property="og:title" content={pageTitle} />
         <meta property="og:description" content={pageDesc} />
