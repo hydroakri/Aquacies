@@ -5,12 +5,13 @@ export const BLOG_PLUGINS = [
   "@openrin/plugin-admin-console",
   "@openrin/plugin-auth",
   "@openrin/plugin-turnstile",
-  "@openrin/plugin-oauth-github",
+  "@openrin/plugin-oauth-oidc",
   "@openrin/plugin-entries",
   "@openrin/plugin-media",
   "@openrin/plugin-renderer-jsx",
   "@openrin/plugin-themes",
   "@openrin/plugin-tags",
+  "@openrin/plugin-categories",
   "@openrin/plugin-comments",
   "@openrin/plugin-search",
   "@openrin/plugin-moments",
@@ -23,6 +24,7 @@ export const BLOG_PLUGINS = [
   "@openrin/plugin-modules",
   "@openrin/plugin-mcp",
   "@openrin/plugin-r2-mirror",
+  "@openrin/plugin-revisions",
 ] as const;
 
 export const BLOG_LOCKED_PLUGINS = [

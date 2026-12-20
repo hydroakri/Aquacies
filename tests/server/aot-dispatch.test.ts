@@ -27,6 +27,7 @@ async function setupAotApp() {
     "0006_plugin_storage.sql",
     "0007_edge_static_engine.sql",
     "0008_perf_indexes.sql",
+    "0012_entry_pinned_at.sql",
   ]) {
     sqlite.exec(readFileSync(resolve(import.meta.dir, `../../migrations/${file}`), "utf8"));
   }
@@ -95,7 +96,7 @@ describe("AOT Compile-Time Dispatch & On-Demand Plugin Activation", () => {
     };
 
     // Only auth (+ its OAuth provider plugin) should be mounted so far
-    expect(host.kernel.listFibers().map((f) => f.id)).toEqual(["auth", "oauth-github"]);
+    expect(host.kernel.listFibers().map((f) => f.id)).toEqual(["auth", "oauth-oidc"]);
 
     const list1 = await app.fetch(
       new Request("http://localhost/mcp", {

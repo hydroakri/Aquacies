@@ -153,7 +153,7 @@ export function verifyPackedBlogPackages(workspaceRoot: string): void {
     mkdirSync(scopeDir, { recursive: true });
 
     const packedShortNames = new Set<string>();
-    let presetVersion = "1.0.1-alpha24";
+    let presetVersion: string | undefined;
 
     for (const dir of BLOG_PACKAGE_DIRS) {
       const distPkg = JSON.parse(
@@ -172,6 +172,10 @@ export function verifyPackedBlogPackages(workspaceRoot: string): void {
       assertExportsResolve(pkgDest, pkg);
       assertCssSideEffectsAndImports(pkgDest, pkg);
       assertNoSourceMaps(pkgDest, pkg.name);
+    }
+
+    if (!presetVersion) {
+      throw new Error("@openrin/preset-blog was not found in BLOG_PACKAGE_DIRS");
     }
 
     linkExternalNodeModules(workspaceRoot, consumerNm, packedShortNames);
@@ -242,7 +246,7 @@ import { postDeploy, prepareConfig } from "@openrin/preset-blog/deploy-hooks";
 import { hooks, queryParamCacheRoutes } from "@openrin/preset-blog/worker-hooks";
 
 const cfg = defineBlogAppConfig();
-if (!cfg.workerHooksModule || BLOG_PLUGINS.length !== 22 || BLOG_LOCKED_PLUGINS.length !== 5) {
+if (!cfg.workerHooksModule || BLOG_PLUGINS.length !== 24 || BLOG_LOCKED_PLUGINS.length !== 5) {
   throw new Error("Invalid preset-blog config");
 }
 void [hooks, queryParamCacheRoutes, prepareConfig, postDeploy];
@@ -260,7 +264,7 @@ void [hooks, queryParamCacheRoutes, prepareConfig, postDeploy];
     if (!existsSync(serverWrangler) || !existsSync(adminHtml)) {
       throw new Error("Thin blog app build did not emit expected server/admin artifacts");
     }
-    console.log("Verified all 16 @openrin/* blog packages + thin blog app build!");
+    console.log("Verified all 18 @openrin/* blog packages + thin blog app build!");
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }

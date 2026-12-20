@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { isModuleEnabled, useAdminI18n, useAvatarUpload } from "@openrin/admin-runtime";
 import { PluginSlot } from "@openrin/admin-ui";
-import type { EntryStatus } from "@openrin/blog-core/contracts";
+import type { CategoryDTO, EntryStatus } from "@openrin/blog-core/contracts";
 import { LOCALE_LABELS, type SupportedLocale } from "@openrin/contracts";
 import {
+  RinBadge,
   RinButton,
   RinCheckbox,
   RinColumn,
@@ -16,17 +17,25 @@ import {
   type RinSelectOption,
   RinTextarea,
 } from "@openrin/ui";
-import { Images } from "lucide-vue-next";
+import { Images, Lock } from "lucide-vue-next";
+import { computed, ref, watch } from "vue";
+import { entriesApi } from "./api.ts";
+import EntryTagPicker from "./EntryTagPicker.vue";
 
 const open = defineModel<boolean>("open", { default: false });
 const slug = defineModel<string>("slug", { default: "" });
 const tagsText = defineModel<string>("tagsText", { default: "" });
+const categoryId = defineModel<number | null>("categoryId", { default: null });
 const status = defineModel<EntryStatus>("status", { default: "draft" });
 const coverImage = defineModel<string>("coverImage", { default: "" });
 const pinned = defineModel<boolean>("pinned", { default: false });
 const listed = defineModel<boolean>("listed", { default: true });
+const password = defineModel<string>("password", { default: "" });
+const clearPassword = defineModel<boolean>("clearPassword", { default: false });
+const passwordHint = defineModel<string>("passwordHint", { default: "" });
 
 const props = defineProps<{
+  hasPassword: boolean;
   statusOptions: readonly RinSelectOption[];
   currentTranslation: {
     locale: SupportedLocale;
@@ -41,6 +50,54 @@ const emit = defineEmits<{
 
 const { t } = useAdminI18n();
 const { uploadAvatar, avatarLabels } = useAvatarUpload();
+
+const categoryTree = ref<CategoryDTO[]>([]);
+
+async function loadCategories() {
+  if (!isModuleEnabled("categories")) return;
+  try {
+    const res = await entriesApi.listCategories();
+    categoryTree.value = res.tree ?? [];
+  } catch {
+    categoryTree.value = [];
+  }
+}
+
+watch(
+  open,
+  (isOpen) => {
+    if (isOpen && isModuleEnabled("categories")) {
+      void loadCategories();
+    }
+  },
+  { immediate: true },
+);
+
+const categoryOptions = computed<RinSelectOption[]>(() => {
+  const opts: RinSelectOption[] = [{ value: "", label: t("adminEditor.categoryNone") }];
+  const visited = new Set<number>();
+  const walk = (nodes: readonly CategoryDTO[], depth: number) => {
+    for (const node of nodes) {
+      if (visited.has(node.id)) continue;
+      visited.add(node.id);
+      const prefix = depth > 0 ? `${"\u2003".repeat(Math.min(depth, 6))}↳ ` : "";
+      opts.push({ value: String(node.id), label: `${prefix}${node.name}` });
+      if (depth < 32 && node.children?.length) walk(node.children, depth + 1);
+    }
+  };
+  walk(categoryTree.value, 0);
+  return opts;
+});
+
+function handleCategoryChange(val: string | number | null) {
+  const str = String(val ?? "").trim();
+  if (!str) {
+    categoryId.value = null;
+    return;
+  }
+  const parsed = Number.parseInt(str, 10);
+  categoryId.value = Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
 </script>
 
 <template>
@@ -60,14 +117,24 @@ const { uploadAvatar, avatarLabels } = useAvatarUpload();
           :options="props.statusOptions"
           @update:model-value="status = $event as EntryStatus"
         />
-        <RinInput
-          v-if="isModuleEnabled('tags')"
-          id="e-tags"
-          v-model="tagsText"
-          :label="t('adminEditor.tags')"
-          :placeholder="t('adminEditor.tagsPlaceholder')"
-        />
       </RinGrid>
+
+      <RinSelect
+        v-if="isModuleEnabled('categories')"
+        id="e-category"
+        :model-value="categoryId !== null ? String(categoryId) : ''"
+        :label="t('adminEditor.category')"
+        :options="categoryOptions"
+        @update:model-value="handleCategoryChange"
+      />
+
+      <EntryTagPicker
+        v-if="isModuleEnabled('tags')"
+        id="e-tags"
+        v-model="tagsText"
+        :label="t('adminEditor.tags')"
+        :placeholder="t('adminEditor.tagsPlaceholder')"
+      />
 
       <RinImageUpload
         v-model="coverImage"
@@ -131,6 +198,59 @@ const { uploadAvatar, avatarLabels } = useAvatarUpload();
         <RinCheckbox id="e-listed" v-model="listed" :label="t('adminEditor.listed')" />
       </RinRow>
 
+      <div class="entry-password-box">
+        <RinColumn :gap="3">
+          <RinRow :gap="2" align="center" justify="between" wrap>
+            <RinRow :gap="2" align="center">
+              <Lock :size="15" class="entry-password-icon" />
+              <span class="rin-text" data-size="sm" data-weight="semibold">
+                {{ t("adminEditor.passwordSection") }}
+              </span>
+              <RinBadge v-if="props.hasPassword && !clearPassword" tone="warning">
+                {{ t("adminEditor.passwordProtectedBadge") }}
+              </RinBadge>
+            </RinRow>
+            <RinCheckbox
+              v-if="props.hasPassword"
+              id="e-clear-password"
+              v-model="clearPassword"
+              :label="t('adminEditor.passwordClear')"
+            />
+          </RinRow>
+
+          <p
+            v-if="props.hasPassword && clearPassword"
+            class="rin-text entry-password-clear-note"
+            data-size="xs"
+            data-tone="muted"
+          >
+            {{ t("adminEditor.passwordClearNotice") }}
+          </p>
+
+          <template v-else>
+            <RinInput
+              id="e-password"
+              v-model="password"
+              type="password"
+              autocomplete="new-password"
+              :label="t('adminEditor.passwordLabel')"
+              :placeholder="
+                props.hasPassword
+                  ? t('adminEditor.passwordChangePlaceholder')
+                  : t('adminEditor.passwordPlaceholder')
+              "
+            />
+            <RinInput
+              v-if="props.hasPassword || password.length > 0"
+              id="e-password-hint"
+              v-model="passwordHint"
+              :label="t('adminEditor.passwordHintLabel')"
+              :placeholder="t('adminEditor.passwordHintPlaceholder')"
+            />
+          </template>
+        </RinColumn>
+      </div>
+
       <PluginSlot
         name="editor:meta"
         :slot-props="{ tagsText, currentTranslation: props.currentTranslation }"
@@ -144,3 +264,21 @@ const { uploadAvatar, avatarLabels } = useAvatarUpload();
     </RinColumn>
   </RinDialog>
 </template>
+
+<style lang="less" scoped>
+.entry-password-box {
+  padding: 0.875rem 1rem;
+  border-radius: var(--rin-radius-md);
+  border: 1px solid var(--rin-border);
+  background: var(--rin-surface);
+}
+
+.entry-password-icon {
+  color: var(--rin-text-muted);
+  flex-shrink: 0;
+}
+
+.entry-password-clear-note {
+  margin: 0;
+}
+</style>

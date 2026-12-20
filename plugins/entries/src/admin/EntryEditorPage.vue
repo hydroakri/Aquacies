@@ -1,13 +1,17 @@
 <script setup lang="ts">
+import { useTopbarPublicLink } from "@openrin/admin-runtime";
 import { AdminSkeleton, PluginSlot } from "@openrin/admin-ui";
 import { AiTranslateDialog, MarkdownEditor } from "@openrin/blog-admin";
 import { LOCALE_LABELS } from "@openrin/contracts";
-import { RinBadge, RinButton, RinColumn, RinDropdownMenu, RinInput, RinRow } from "@openrin/ui";
-import { ExternalLink, Languages, Save, SlidersHorizontal } from "lucide-vue-next";
+import { RinButton, RinColumn, RinDropdownMenu, RinInput, RinRow } from "@openrin/ui";
+import { Languages, Save, SlidersHorizontal } from "lucide-vue-next";
+import { defineAsyncComponent } from "vue";
 import EntryLocaleTabs from "./EntryLocaleTabs.vue";
-import EntrySettingsDialog from "./EntrySettingsDialog.vue";
+import EntryStatusChips from "./EntryStatusChips.vue";
 import { mediaImagePicker } from "./media-service.ts";
 import { useEntryEditor } from "./use-entry-editor.ts";
+
+const EntrySettingsDialog = defineAsyncComponent(() => import("./EntrySettingsDialog.vue"));
 
 const {
   t,
@@ -20,6 +24,11 @@ const {
   listed,
   coverImage,
   tagsText,
+  categoryId,
+  hasPassword,
+  password,
+  clearPassword,
+  passwordHint,
   translations,
   loading,
   saving,
@@ -34,13 +43,12 @@ const {
   articleImages,
   statusOptions,
   statusBadgeLabel,
-  statusBadgeTone,
   visibilityBadgeLabel,
-  visibilityBadgeTone,
   publicEntryHref,
   editorMoreMenuItems,
   addTranslation,
   reorderTranslations,
+  reloadEntry,
   handleSave,
   generateAiSummary,
   openTranslateDialog,
@@ -48,6 +56,17 @@ const {
   openArticleImagePicker,
   handlePickedArticleImage,
 } = useEntryEditor();
+
+useTopbarPublicLink(() =>
+  publicEntryHref.value
+    ? {
+        href: publicEntryHref.value,
+        label: t("adminEditor.viewEntry"),
+        title: publicEntryHref.value,
+        icon: "external-link",
+      }
+    : null,
+);
 </script>
 
 <template>
@@ -65,21 +84,14 @@ const {
         />
 
         <RinRow :gap="2" align="center" wrap>
-          <RinBadge :tone="statusBadgeTone">{{ statusBadgeLabel }}</RinBadge>
-          <RinBadge :tone="visibilityBadgeTone">{{ visibilityBadgeLabel }}</RinBadge>
-          <RinButton
-            v-if="publicEntryHref"
-            as="a"
-            :href="publicEntryHref"
-            target="_blank"
-            rel="noopener noreferrer"
-            variant="secondary"
-            size="sm"
-            :title="publicEntryHref"
-          >
-            <ExternalLink :size="14" />
-            <span>{{ t("adminEditor.viewEntry") }}</span>
-          </RinButton>
+          <EntryStatusChips
+            :status="status"
+            :listed="listed"
+            :status-label="statusBadgeLabel"
+            :visibility-label="visibilityBadgeLabel"
+            :is-protected="(hasPassword && !clearPassword) || password.length > 0"
+            :protected-label="t('adminEditor.passwordProtectedBadge')"
+          />
           <RinButton variant="secondary" size="sm" @click="settingsDialogOpen = true">
             <SlidersHorizontal :size="14" />
             <span>{{ t("adminEditor.entrySettings") }}</span>
@@ -100,6 +112,17 @@ const {
               entryId,
               aiGenerating,
               onGenerateAiSummary: generateAiSummary,
+            }"
+          />
+          <PluginSlot
+            name="editor:header-actions"
+            :slot-props="{
+              entryId,
+              locale: activeLocale,
+              reloadEntry,
+              currentTitle: currentTranslation?.title ?? '',
+              currentSummary: currentTranslation?.summary ?? '',
+              currentContentMd: currentTranslation?.contentMd ?? '',
             }"
           />
           <RinButton variant="secondary" size="sm" :disabled="saving" @click="handleSave()">
@@ -133,13 +156,19 @@ const {
       </template>
 
       <EntrySettingsDialog
+        v-if="settingsDialogOpen"
         v-model:open="settingsDialogOpen"
         v-model:slug="slug"
         v-model:tags-text="tagsText"
+        v-model:category-id="categoryId"
         v-model:status="status"
         v-model:cover-image="coverImage"
         v-model:pinned="pinned"
         v-model:listed="listed"
+        v-model:password="password"
+        v-model:clear-password="clearPassword"
+        v-model:password-hint="passwordHint"
+        :has-password="hasPassword"
         :status-options="statusOptions"
         :current-translation="currentTranslation ?? null"
         @extract-cover="openArticleImagePicker"
@@ -161,7 +190,7 @@ const {
 
       <component
         :is="mediaImagePicker"
-        v-if="mediaImagePicker"
+        v-if="mediaImagePicker && imagePickerOpen"
         v-model:open="imagePickerOpen"
         :images="articleImages"
         @select="handlePickedArticleImage"
