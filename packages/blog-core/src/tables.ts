@@ -10,8 +10,12 @@ declare module "@openrin/db" {
       author_id: number;
       cover_image: string | null;
       pinned: number;
+      pinned_at?: string | null;
       listed: number;
+      password_hash: string | null;
+      password_hint: string | null;
       published_at: string | null;
+      category_id?: number | null;
       created_at: string;
       updated_at: string;
     };
@@ -42,6 +46,16 @@ declare module "@openrin/db" {
       entry_id: number;
       tag_id: number;
       created_at: string;
+    };
+    categories: {
+      id: number;
+      slug: string;
+      name: string;
+      description: string;
+      parent_id: number | null;
+      sort_order: number;
+      created_at: string;
+      updated_at: string;
     };
     comments: {
       id: number;
@@ -96,6 +110,7 @@ declare module "@openrin/db" {
       size_bytes: number;
       width: number | null;
       height: number | null;
+      blurhash?: string | null;
       storage_backend: string;
       uploader_id: number | null;
       created_at: string;

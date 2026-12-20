@@ -18,11 +18,12 @@
       "description": "D1 FTS5 による多言語全文検索とショートカットモーダル"
     }
   },
-  "version": "1.0.1",
+  "version": "1.2.0-dev",
   "author": "Rin",
   "defaultEnabled": true,
   "server": "./src/server.ts",
   "ssr": "./src/ssr.tsx",
+  "styles": "./src/styles.less",
   "islands": {
     "Search": "./src/island.ts"
   },

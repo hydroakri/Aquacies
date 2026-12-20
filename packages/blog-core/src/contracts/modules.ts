@@ -20,6 +20,7 @@ export interface CommentDTO {
 export interface AdminCommentDTO extends CommentDTO {
   entrySlug: string;
   entryTitle: string;
+  entryType?: "post" | "page";
   guestEmail: string;
 }
 
@@ -89,6 +90,7 @@ export interface MomentDTO {
   contentMd: string;
   renderedHtml: string;
   media: string[];
+  mediaBlurhashes?: Record<string, string>;
   translations?: MomentTranslationsMap;
   createdAt: string;
   updatedAt: string;
@@ -174,6 +176,7 @@ export const UpdateFriendSchema = v.object({
 export interface SearchHitDTO {
   entryId: number;
   slug: string;
+  path?: string;
   type: "post" | "page";
   locale: SupportedLocale;
   title: string;

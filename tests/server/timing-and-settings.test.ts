@@ -18,6 +18,9 @@ async function setupServerTestEnv() {
       "utf8",
     ),
   );
+  sqlite.exec(
+    readFileSync(resolve(import.meta.dir, "../../migrations/0005_media_variants.sql"), "utf8"),
+  );
 
   const now = new Date().toISOString();
   const passwordHash = await hashPassword("admin123456");
@@ -292,7 +295,21 @@ describe("Server-Timing headers and admin settings D1 RTT optimization", () => {
           },
           corsOrigins: ["https://admin.example.com"],
           sections: {
-            oauth: { github: { enabled: true, clientId: "gh_id_2", clientSecret: "" } },
+            oauthOidc: {
+              providers: [
+                {
+                  id: "github",
+                  preset: "github",
+                  name: "GitHub",
+                  enabled: true,
+                  clientId: "gh_id_2",
+                  clientSecret: "",
+                  authorizationUrl: "https://github.com/login/oauth/authorize",
+                  tokenUrl: "https://github.com/login/oauth/access_token",
+                  userinfoUrl: "https://api.github.com/user",
+                },
+              ],
+            },
             storage: {
               s3Endpoint: "https://s3.example.com",
               s3Bucket: "rin",
@@ -331,11 +348,11 @@ describe("Server-Timing headers and admin settings D1 RTT optimization", () => {
     expect(timing).toContain("handler;dur=");
     expect(timing).toContain("total;dur=");
 
-    const gh = sqlite
-      .prepare("SELECT value_json FROM site_settings WHERE key = 'oauth.github'")
+    const oidc = sqlite
+      .prepare("SELECT value_json FROM site_settings WHERE key = 'oauth.oidc.providers'")
       .get() as { value_json: string };
-    expect(JSON.parse(gh.value_json).clientId).toBe("gh_id_2");
-    expect(JSON.parse(gh.value_json).clientSecret).toBe("gh_secret_keep");
+    expect(JSON.parse(oidc.value_json).providers[0].clientId).toBe("gh_id_2");
+    expect(JSON.parse(oidc.value_json).providers[0].clientSecret).toBe("gh_secret_keep");
 
     const s3 = sqlite
       .prepare("SELECT value_json FROM site_settings WHERE key = 'storage.s3'")
@@ -396,6 +413,9 @@ describe("Server-Timing headers and admin settings D1 RTT optimization", () => {
         resolve(import.meta.dir, "../../migrations/0002_entry_translation_order.sql"),
         "utf8",
       ),
+    );
+    sqlite.exec(
+      readFileSync(resolve(import.meta.dir, "../../migrations/0005_media_variants.sql"), "utf8"),
     );
     const rawD1 = createSqliteD1Mock(sqlite);
     const sessionCalls: Array<string | undefined> = [];

@@ -1,14 +1,6 @@
-import {
-  type EntryFeatures,
-  EntryFeaturesSchema,
-  RENDER_MODES,
-  type RenderMode,
-  type SupportedLocale,
-  type TocItem,
-  TocItemSchema,
-} from "@openrin/contracts";
+import type { EntryFeatures, RenderMode, SupportedLocale, TocItem } from "@openrin/contracts";
 import * as v from "@openrin/contracts/validate";
-import type { EntryStatus, EntryType } from "./entries.ts";
+import type { CategorySummaryDTO, EntryStatus, EntryType } from "./entries.ts";
 
 export interface AdminEntryTranslationSummary {
   locale: SupportedLocale;
@@ -24,6 +16,8 @@ export interface AdminEntryListItemDTO {
   status: EntryStatus;
   pinned: boolean;
   listed: boolean;
+  hasPassword: boolean;
+  passwordHint?: string | null;
   coverImage: string | null;
   publishedAt: string | null;
   updatedAt: string;
@@ -31,6 +25,8 @@ export interface AdminEntryListItemDTO {
   authorName: string;
   translations: AdminEntryTranslationSummary[];
   tagSlugs: string[];
+  categoryId?: number | null;
+  category?: CategorySummaryDTO | null;
 }
 
 export interface AdminEntryTranslationDetailDTO {
@@ -54,11 +50,15 @@ export interface AdminEntryDetailDTO {
   status: EntryStatus;
   pinned: boolean;
   listed: boolean;
+  hasPassword: boolean;
+  passwordHint?: string | null;
   coverImage: string | null;
   publishedAt: string | null;
   updatedAt: string;
   authorId: number;
   tagSlugs: string[];
+  categoryId?: number | null;
+  category?: CategorySummaryDTO | null;
   translations: AdminEntryTranslationDetailDTO[];
 }
 
@@ -76,16 +76,20 @@ export interface StaleRendersResponse {
   items: StaleRenderItemDTO[];
   currentRenderVersion: number;
   outdatedCount: number;
-  fallbackCount: number;
   minCachedVersion: number | null;
 }
 
-export const PatchTranslationRenderSchema = v.object({
-  renderedHtml: v.string(),
-  toc: v.optional(v.array(TocItemSchema)),
-  features: v.optional(EntryFeaturesSchema),
-  renderVersion: v.pipe(v.number(), v.integer(), v.minValue(1)),
-  renderMode: v.optional(v.picklist(RENDER_MODES), "browser-full"),
+export const RerenderStaleEntriesSchema = v.object({
+  batchSize: v.optional(v.number()),
+  targetVersion: v.optional(v.number()),
 });
 
-export type PatchTranslationRenderInput = v.InferInput<typeof PatchTranslationRenderSchema>;
+export type RerenderStaleEntriesInput = v.InferInput<typeof RerenderStaleEntriesSchema>;
+
+export interface RerenderStaleEntriesResponse {
+  processed: number;
+  failed: number;
+  remaining: number;
+  currentRenderVersion: number;
+  cacheEpoch?: number;
+}

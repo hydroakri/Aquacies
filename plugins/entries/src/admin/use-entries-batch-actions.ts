@@ -1,11 +1,12 @@
-import { coreApi, toastApiError, useAdminI18n, useBatchSelection } from "@openrin/admin-runtime";
+import { coreApi, useAdminI18n, useBatchSelection } from "@openrin/admin-runtime";
+import { useAdminBatchDelete } from "@openrin/blog-admin";
 import type { AdminEntryListItemDTO, EntryBatchAction } from "@openrin/blog-core/contracts";
 import type { SupportedLocale } from "@openrin/contracts";
-import { confirmDialog, type RinDropdownMenuItem, toast } from "@openrin/ui";
+import { confirmDialog, type RinDropdownMenuItem } from "@openrin/ui";
 import { ExternalLink, Languages, Pencil, Trash2 } from "lucide-vue-next";
 import { computed, type Ref, ref } from "vue";
 import { useRouter } from "vue-router";
-import { entriesApi } from "./api.ts";
+import { applyEntryBatchAction, entriesApi } from "./api.ts";
 import { useBatchTranslate } from "./use-batch-translate.ts";
 
 export function useEntriesBatchActions(params: {
@@ -16,10 +17,11 @@ export function useEntriesBatchActions(params: {
     removeFn: () => Promise<unknown>,
     opts?: { fallbackError?: string },
   ) => Promise<boolean>;
+  onAfterDelete?: (deletedCount: number) => Promise<void> | void;
 }) {
   const router = useRouter();
   const { t } = useAdminI18n();
-  const { items, loadEntries, optimisticRemove } = params;
+  const { items, loadEntries, optimisticRemove, onAfterDelete } = params;
 
   const translateDialogOpen = ref(false);
   const scopedTranslateEntries = ref<AdminEntryListItemDTO[]>([]);
@@ -53,44 +55,47 @@ export function useEntriesBatchActions(params: {
     const ok = await optimisticRemove(id, () => entriesApi.deleteEntry(id), {
       fallbackError: t("common.error"),
     });
-    if (ok) batch.removeFromSelection(id);
+    if (ok) {
+      batch.removeFromSelection(id);
+      await onAfterDelete?.(1);
+    }
   }
 
+  const { runBatchMutation } = useAdminBatchDelete<
+    AdminEntryListItemDTO,
+    { affectedIds: number[]; affectedCount: number }
+  >();
+
   async function runBatchEntries(action: EntryBatchAction) {
-    const ids = batch.selectedItems.value.map((item) => item.id);
-    if (ids.length === 0 || batch.effectiveBusy.value) return;
-    batch.busy.value = true;
-    try {
-      const res = await entriesApi.batchEntries({ ids, action });
-      const affected = new Set(res.affectedIds.length > 0 ? res.affectedIds : ids);
-      const nowIso = new Date().toISOString();
-      if (action === "delete") {
-        items.value = items.value.filter((item) => !affected.has(item.id));
-        toast.success(t("adminEntries.batchDeleted", { count: res.affectedCount }));
-      } else if (action === "publish") {
-        items.value = items.value.map((item) =>
-          affected.has(item.id)
-            ? {
-                ...item,
-                status: "published",
-                publishedAt: item.publishedAt ?? nowIso,
-                updatedAt: nowIso,
-              }
-            : item,
-        );
-        toast.success(t("adminEntries.batchPublished", { count: res.affectedCount }));
-      } else if (action === "unpublish") {
-        items.value = items.value.map((item) =>
-          affected.has(item.id) ? { ...item, status: "draft", updatedAt: nowIso } : item,
-        );
-        toast.success(t("adminEntries.batchUnpublished", { count: res.affectedCount }));
-      }
-      batch.clearSelection();
-    } catch (err) {
-      toastApiError(err, t("common.error"));
-    } finally {
-      batch.busy.value = false;
-    }
+    await runBatchMutation({
+      items,
+      batch,
+      execute: (ids) => entriesApi.batchEntries({ ids, action }),
+      applyResult: (_res, affected) => {
+        const nowIso = new Date().toISOString();
+        items.value =
+          action === "delete"
+            ? items.value.filter((item) => !affected.has(item.id))
+            : items.value.map((item) =>
+                affected.has(item.id) ? applyEntryBatchAction(item, action, nowIso) : item,
+              );
+      },
+      successMessage: (res) =>
+        t(
+          action === "delete"
+            ? "adminEntries.batchDeleted"
+            : action === "publish"
+              ? "adminEntries.batchPublished"
+              : "adminEntries.batchUnpublished",
+          { count: res.affectedCount },
+        ),
+      onAfterSuccess: async (res, affected) => {
+        if (action === "delete") {
+          await onAfterDelete?.(res.affectedCount || affected.size);
+        }
+      },
+      errorMessage: () => t("common.error"),
+    });
   }
 
   async function confirmBatchDelete() {

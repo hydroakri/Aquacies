@@ -4,15 +4,13 @@ import type { AdminEntryListItemDTO } from "@openrin/blog-core/contracts";
 import { LOCALE_LABELS } from "@openrin/contracts";
 import {
   RinBadge,
-  RinButton,
   RinCheckbox,
   RinColumn,
   RinDropdownMenu,
   type RinDropdownMenuItem,
   RinRow,
 } from "@openrin/ui";
-import { Pencil } from "lucide-vue-next";
-import { RouterLink } from "vue-router";
+import { Lock, Pencil } from "lucide-vue-next";
 import {
   getStatusBadgeTone,
   getStatusLabelKey,
@@ -44,7 +42,7 @@ const { t } = useAdminI18n();
     style="padding: 1rem 1.25rem; flex-wrap: wrap;"
     @click="emit('rowClick', $event)"
   >
-    <RinRow :gap="3" align="start" style="min-width: 0; flex: 1 1 0%;">
+    <RinRow :gap="3" align="start" style="min-width: 0; flex: 1 1 14rem;">
       <RinCheckbox
         v-if="selecting"
         class="admin-select-checkbox"
@@ -65,6 +63,10 @@ const { t } = useAdminI18n();
             {{ t(getVisibilityLabelKey(item.status, item.listed)) }}
           </RinBadge>
           <RinBadge v-if="item.pinned" tone="accent">{{ t("adminEntries.pinned") }}</RinBadge>
+          <RinBadge v-if="item.hasPassword" tone="warning">
+            <Lock :size="11" />
+            <span>{{ t("adminEntries.protected") }}</span>
+          </RinBadge>
         </RinRow>
         <RinRow :gap="2" align="center" wrap class="rin-text" data-size="xs" data-tone="muted">
           <code>/{{ item.type === "post" ? "post/" : "" }}{{ item.slug }}</code>
@@ -83,10 +85,15 @@ const { t } = useAdminI18n();
     </RinRow>
 
     <RinRow :gap="1" align="center">
-      <RouterLink :to="`/entries/${item.id}`">
-        <RinButton variant="ghost" size="sm" :title="t('common.edit')">
-          <Pencil :size="15" />
-        </RinButton>
+      <RouterLink
+        :to="`/entries/${item.id}`"
+        class="rin-button"
+        data-variant="ghost"
+        data-size="sm"
+        :title="t('common.edit')"
+        :aria-label="t('common.edit')"
+      >
+        <Pencil :size="15" />
       </RouterLink>
       <RinDropdownMenu :items="menuItems" :aria-label="t('common.moreActions')" />
     </RinRow>

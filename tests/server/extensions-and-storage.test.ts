@@ -25,6 +25,9 @@ async function createTestApp(extra?: {
       "utf8",
     ),
   );
+  sqlite.exec(
+    readFileSync(resolve(import.meta.dir, "../../migrations/0008_perf_indexes.sql"), "utf8"),
+  );
 
   const now = new Date().toISOString();
   const passwordHash = await hashPassword("admin123456");
@@ -711,7 +714,7 @@ describe("Dynamic R2 detection, S3 target builder, Profile, Turnstile, and Commu
     const reply1Res = await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.101" },
         body: JSON.stringify({
           entryId: post.id,
           parentId: rootComment.comment.id,
@@ -726,7 +729,7 @@ describe("Dynamic R2 detection, S3 target builder, Profile, Turnstile, and Commu
     await app.fetch(
       new Request("http://localhost/v1/comments", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": "198.51.100.102" },
         body: JSON.stringify({
           entryId: post.id,
           parentId: reply1.comment.id,

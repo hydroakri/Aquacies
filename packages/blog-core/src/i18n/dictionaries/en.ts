@@ -3,6 +3,7 @@ export const blogTranslations = {
     mod_entries: "Entries & Pages",
     mod_media: "Media Library",
     mod_tags: "Tags",
+    mod_categories: "Categories",
     mod_comments: "Comments",
     mod_search: "Search",
     mod_moments: "Moments",
@@ -12,6 +13,7 @@ export const blogTranslations = {
     mod_ai_summary: "AI Summary",
     mod_importer: "Importer",
     mod_r2_mirror: "Static Page Cache",
+    mod_revisions: "Post Revisions",
   },
   adminThemes: {
     name_classic: "Rin Classic",

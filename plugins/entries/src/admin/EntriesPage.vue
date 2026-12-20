@@ -1,28 +1,44 @@
 <script setup lang="ts">
-import { useCachedList } from "@openrin/admin-runtime";
-import { AdminBatchBar, AdminBatchControls, AdminListState } from "@openrin/admin-ui";
+import {
+  AdminBatchBar,
+  AdminBatchControls,
+  AdminListState,
+  AdminPagination,
+} from "@openrin/admin-ui";
+import { useAdminPaginatedList } from "@openrin/blog-admin";
 import type { AdminEntryListItemDTO } from "@openrin/blog-core/contracts";
 import { RinButton, RinColumn, RinRow } from "@openrin/ui";
 import { Archive, FilePlus2, Languages, Send, Trash2 } from "lucide-vue-next";
-import { onMounted } from "vue";
-import { RouterLink } from "vue-router";
+import { defineAsyncComponent, onMounted } from "vue";
 import { entriesApi } from "./api.ts";
 import BatchTranslateBanner from "./BatchTranslateBanner.vue";
-import BatchTranslateDialog from "./BatchTranslateDialog.vue";
 import EntryListRow from "./EntryListRow.vue";
 import StaleRendersBanner from "./StaleRendersBanner.vue";
 import { useEntriesBatchActions } from "./use-entries-batch-actions.ts";
 
+const BatchTranslateDialog = defineAsyncComponent(() => import("./BatchTranslateDialog.vue"));
+
+const ENTRIES_PAGE_SIZE = 20;
+
+let clearSelection: () => void = () => {};
 const {
+  page,
+  total,
   items,
   loading,
   hasLoaded,
   load: loadEntries,
   optimisticRemove,
-} = useCachedList<AdminEntryListItemDTO>({
-  peek: () => entriesApi.peekAdminEntries(undefined)?.items,
-  fetch: async (force) => (await entriesApi.listAdminEntries(undefined, force)).items,
+  goToPage,
+  handleAfterShrink: handleAfterDelete,
+} = useAdminPaginatedList<AdminEntryListItemDTO>({
+  pageSize: ENTRIES_PAGE_SIZE,
+  peek: (limit, offset) => entriesApi.peekAdminEntries(undefined, limit, offset),
+  fetch: (limit, offset, force) => entriesApi.listAdminEntries(undefined, force, limit, offset),
   errorMessage: () => t("adminEntries.loadFailed"),
+  onPageChange: () => clearSelection(),
+  hydrateOnPageChange: true,
+  refillForce: true,
 });
 
 const {
@@ -47,7 +63,13 @@ const {
   getEntryMenuItems,
   loadTranslateMeta,
   openTranslateDialog,
-} = useEntriesBatchActions({ items, loadEntries, optimisticRemove });
+} = useEntriesBatchActions({
+  items,
+  loadEntries,
+  optimisticRemove,
+  onAfterDelete: handleAfterDelete,
+});
+clearSelection = batch.clearSelection;
 
 onMounted(() => {
   void loadEntries();
@@ -90,11 +112,14 @@ onMounted(() => {
         </RinButton>
       </RinRow>
 
-      <RouterLink to="/entries/new">
-        <RinButton size="sm">
-          <FilePlus2 :size="14" />
-          <span>{{ t("adminEntries.newPost") }}</span>
-        </RinButton>
+      <RouterLink
+        to="/entries/new"
+        class="rin-button"
+        data-variant="primary"
+        data-size="sm"
+      >
+        <FilePlus2 :size="14" />
+        <span>{{ t("adminEntries.newPost") }}</span>
       </RouterLink>
     </RinRow>
 
@@ -129,7 +154,16 @@ onMounted(() => {
       />
     </AdminListState>
 
+    <AdminPagination
+      :page="page"
+      :page-size="ENTRIES_PAGE_SIZE"
+      :total="total"
+      :loading="loading"
+      @change="void goToPage($event)"
+    />
+
     <BatchTranslateDialog
+      v-if="translateDialogOpen"
       v-model:open="translateDialogOpen"
       :entries="items"
       :scoped-entries="scopedTranslateEntries"
