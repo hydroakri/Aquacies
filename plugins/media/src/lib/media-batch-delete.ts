@@ -1,3 +1,4 @@
+import { isMissingTableError } from "@openrin/blog-core/fast-reader";
 import { SETTING_KEYS } from "@openrin/core";
 import { batchStatements, chunkArray } from "@openrin/db";
 import type { RinEnv } from "@openrin/server";
@@ -5,9 +6,9 @@ import type { StoredStorageConfig } from "@openrin/server/settings-store";
 import { deleteStorageObjectsBatch, encodeStorageKey } from "@openrin/server/storage";
 import { safeJsonParse } from "@openrin/server/utils";
 import {
-  buildLiveRefStatements,
   extractLiveRefsFromBatchResults,
   INDEXED_ONLY_REF_KINDS,
+  runLiveRefBatchWithContributors,
 } from "./media-live-refs.ts";
 
 export const MEDIA_BATCH_DELETE_TASK = "media:batch-delete";
@@ -65,7 +66,8 @@ export async function deleteMediaAssetsChunk(
     let preResults: D1Result<unknown>[] = [];
     try {
       preResults = preStmts.length > 0 ? await batchStatements(rawDb, preStmts, 50) : [];
-    } catch {
+    } catch (err) {
+      if (!isMissingTableError(err)) throw err;
       if (needS3) {
         preResults = [await s3Stmt.all()];
       }
@@ -113,8 +115,8 @@ export async function deleteMediaAssetsChunk(
       ),
       50,
     );
-  } catch {
-    // media_variants table may not exist on legacy databases
+  } catch (err) {
+    if (!isMissingTableError(err)) throw err;
   }
 
   rawS3Json = (
@@ -253,36 +255,31 @@ export async function cleanupUnreferencedMediaAssets(
         )
         .bind(...chunk),
     );
-    const { usersStmt, settingsStmt, friendsStmt } = buildLiveRefStatements(rawDb);
     let results: D1Result<unknown>[];
-    let friendsRes: D1Result<unknown> | undefined;
+    let coreOffset = 0;
+    let contributorRefs: Array<{ mediaKey: string }> = [];
     try {
-      results = await batchStatements(
-        rawDb,
-        [...refStmts, usersStmt, settingsStmt, friendsStmt],
-        50,
-      );
-      friendsRes = results.pop();
+      const batchRes = await runLiveRefBatchWithContributors(rawDb, refStmts);
+      results = batchRes.results;
+      coreOffset = batchRes.coreOffset;
+      contributorRefs = batchRes.contributorRefs;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("no such table: friends")) {
-        try {
-          results = await batchStatements(rawDb, [...refStmts, usersStmt, settingsStmt], 50);
-        } catch {
-          return { deletedCount: 0, deletedIds: [], freedBytes: 0 };
-        }
-      } else {
+      if (isMissingTableError(err)) {
         return { deletedCount: 0, deletedIds: [], freedBytes: 0 };
       }
+      throw err;
     }
-    const settingsRes = results.pop();
-    const usersRes = results.pop();
-    for (const res of results) {
-      for (const row of (res.results ?? []) as Array<{ media_key: string }>) {
+    const usersRes = results[coreOffset];
+    const settingsRes = results[coreOffset + 1];
+    for (let i = 0; i < refStmts.length; i += 1) {
+      for (const row of (results[i]?.results ?? []) as Array<{ media_key: string }>) {
         referencedKeys.add(row.media_key);
       }
     }
-    for (const liveRef of extractLiveRefsFromBatchResults(usersRes, settingsRes, friendsRes)) {
+    for (const liveRef of extractLiveRefsFromBatchResults(usersRes, settingsRes)) {
+      referencedKeys.add(liveRef.mediaKey);
+    }
+    for (const liveRef of contributorRefs) {
       referencedKeys.add(liveRef.mediaKey);
     }
   }

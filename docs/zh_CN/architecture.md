@@ -12,10 +12,11 @@ Rin 运行在 Cloudflare Workers 和 D1 上。底层内核仅处理 Cloudflare �
 | Layer 2 | `@openrin/edge-core` | 封装 D1 读写隔离与 KV 归属、存储、队列、缓存、声明式资源与 `<cf-live>` 实时片段（见 [边缘内核](./edge-kernel.md)） |
 | Layer 3 | `@openrin/core`、`theme-sdk`、`admin-runtime`、`admin-ui`（SDK）；`@openrin/blog-core`（Rin） | 领域无关核心运行时与 SDK，以及博客专用 D1 快速读取器、FTS/标签辅助与表类型扩展 |
 | Layer 4 | `@openrin/theme-classic`、`@openrin/server` | 默认经典主题与纯空壳 API 运行时（主题严禁直接依赖 D1 / `cloudflare:workers`） |
-| Layer 5 | 9 个 SDK 平台插件 + 14 个内置博客插件 + 官方/社区独立插件 | 见下方清单；通过 `rin.plugin.json`（`manifestVersion: 2`）与 `RIN_PLUGINS` 在构建期静态合入 |
+| Layer 5 | 7 个 SDK 平台插件 + 14 个内置博客插件 + 官方/社区独立插件 | 见下方清单；通过 `rin.plugin.json`（`manifestVersion: 2`）与 `RIN_PLUGINS` 在构建期静态合入 |
 | Layer 6 | `@openrin/web-host`、`@openrin/admin-app` | 由 `rin.config.ts` 与 `@openrin/cli` 生成 `.rin/generated/*` 挂载：边缘 `fetch`/`scheduled`/`queue`/`email` 入口与 `/admin/` 动态 SPA |
 
-- **9 个平台核心插件（`openRin/sdk`）**：`admin-console`、`auth`、`turnstile`、`oauth-oidc`、`renderer-jsx`、`themes`、`notifications`、`modules`、`mcp`。
+- **7 个平台核心插件（`openRin/sdk`）**：`admin-console`、`auth`、`renderer-jsx`、`themes`、`notifications`、`modules`、`mcp`。
+- **可选官方独立插件（按需通过 `RIN_PLUGINS` 安装）**：`openRin/plugin-oauth-oidc`、`openRin/plugin-turnstile`、`openRin/plugin-db-migrator` 等。
 - **14 个内置博客插件（`openRin/Rin` `plugins/*`）**：`entries`、`media`、`tags`、`categories`、`revisions`、`comments`、`search`、`moments`、`friends`、`analytics`、`analytics-insights`、`ai-summary`、`importer`、`r2-mirror`（`entries` 拥有 `/v1/entries` 与博客 SSR 路由）。
 - **5 个锁定核心插件**：`admin-console`、`auth`、`entries`、`renderer-jsx`、`modules`。
 
@@ -25,7 +26,7 @@ flowchart TB
     L2["Layer 2: 边缘内核 (@openrin/edge-core)"]
     L3["Layer 3: 核心与 SDK (@openrin/core, theme-sdk, admin-runtime, admin-ui, blog-core)"]
     L4["Layer 4: 主题与服务端空壳 (@openrin/theme-classic, @openrin/server)"]
-    L5["Layer 5: 插件层 (9 SDK 平台插件 + 14 内置博客插件 + 社区/官方独立插件)"]
+    L5["Layer 5: 插件层 (7 SDK 平台插件 + 14 内置博客插件 + 社区/官方独立插件)"]
     L6["Layer 6: 运行时宿主 (@openrin/web-host, @openrin/admin-app)"]
     L1 --> L2 --> L3 --> L4 --> L5 --> L6
 ```
@@ -35,7 +36,7 @@ flowchart TB
 | 仓库 | 定位 | 发布的 npm 包与频道 |
 | :--- | :--- | :--- |
 | [`openRin/sdk`](https://github.com/openRin/sdk) | 领域无关底座与 CLI | 25 个通用包（基础原语、边缘内核、核心/主题/后台运行时、空壳服务端、9 个平台插件、`web-host`、`admin-app`、`cli`），精确锁定版本引用 |
-| [`openRin/Rin`](https://github.com/openRin/Rin) | 博客领域实现与聚合预设 | `@openrin/blog-core`、`@openrin/blog-admin`、`@openrin/theme-classic`、14 个博客插件包及 `@openrin/preset-blog`（4 个 npm 频道：`release`/`latest`、`rc`、`alpha`、`nightly`；`dev` 仅 `main` 源码构建） |
+| [`openRin/Rin`](https://github.com/openRin/Rin) | 博客领域实现与聚合预设 | `@openrin/blog-core`、`@openrin/blog-admin`、`@openrin/theme-classic`、14 个博客插件包及 `@openrin/preset-blog`（2 个主 npm 频道：`release`/`latest`、`nightly`，`rc`/`alpha` 为单调同步的兼容别名；`dev` 仅 `main` 源码构建） |
 | [`openRin/rin-template`](https://github.com/openRin/rin-template) | 唯一官方用户安装/部署仓库 | 仅依赖 `@openrin/preset-blog`，通过 `RIN_VERSION` 切换发布频道 |
 
 社区主题（如 [Shiue](https://github.com/openRin/theme-shiue)）与官方独立插件（如 [`openRin/plugin-db-migrator`](https://github.com/openRin/plugin-db-migrator)）各自独立维护，构建时通过 `RIN_PLUGINS` 静态打包。

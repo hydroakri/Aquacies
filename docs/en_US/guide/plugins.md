@@ -7,7 +7,7 @@ Rin bundles plugins and themes at build time so there is no runtime downloading.
 ### Via Admin
 
 1. Open **Admin → Modules**, switch to the **Deploy & Updates** tab, click **Create GitHub App**, and install it on your Rin repository.
-2. Add a plugin or theme repository (for example `openRin/theme-shiue#main`), or switch release channels (`release` / `rc` / `alpha` / `nightly` / source-built `dev`) on the same tab.
+2. Add a plugin or theme repository (for example `openRin/theme-shiue#main`), or switch release channels (`release` / `nightly` / source-built `dev`; legacy `rc`/`alpha` alias `release`) on the same tab.
 3. Click **Deploy** to update repository variables and trigger a GitHub Actions build.
 
 ![Admin Modules and dependency management page](/screenshots/admin-modules.webp)
@@ -36,7 +36,7 @@ RIN_PLUGINS="local:./my-plugin" bun run build
 <details>
 <summary>Trimming built-in plugins</summary>
 
-Rin bundles **23 built-in plugins** by default (9 platform core plugins from `openRin/sdk` + 14 built-in blog plugins) plus the `classic` theme, published alongside `@openrin/preset-blog` to four npm channels (`release`, `rc`, `alpha`, and `nightly`; `dev` is built directly from `main` in CI).
+Rin bundles **23 built-in plugins** by default (9 platform core plugins from `openRin/sdk` + 14 built-in blog plugins) plus the `classic` theme, published alongside `@openrin/preset-blog` to two primary npm channels (`release` and `nightly`, with `rc`/`alpha` maintained as monotonically synced aliases for `release`; `dev` is built directly from `main` in CI).
 
 - In your official template repository (`openRin/rin-template`), pass a custom `plugins` array to `defineBlogAppConfig({ plugins: [...] })` in `rin.config.ts`.
 - In contributor source checkouts or CI, override the bundled set with `RIN_BUILTIN_PLUGINS`:
@@ -62,8 +62,8 @@ Generic edge platform plugins maintained in `openRin/sdk` (`admin-console`, `aut
 | [`themes`](/en/sdk/plugins/themes) | No | Enabled | Theme registry, settings, and active theme switching |
 | [`notifications`](/en/sdk/plugins/notifications) | No | Enabled | Unified Notification Hub (Webhook, Resend, Cloudflare Email Sending) |
 | [`mcp`](/en/sdk/plugins/mcp) | No | Enabled | Built-in Streamable HTTP MCP server (`/api/mcp`) |
-| [`turnstile`](/en/sdk/plugins/turnstile) | No | Enabled | Cloudflare Turnstile bot verification service |
-| [`oauth-oidc`](/en/sdk/plugins/oauth-oidc) | No | Enabled | Generic OAuth2 / OIDC login (including GitHub and custom providers) |
+
+> Generic OAuth2 / OIDC login ([`plugin-oauth-oidc`](/en/ecosystem/plugin-oauth-oidc)) and Cloudflare Turnstile ([`plugin-turnstile`](/en/ecosystem/plugin-turnstile)) are standalone official plugins installed on demand via `RIN_PLUGINS`.
 
 ### Built-in Blog Plugins (14)
 
@@ -106,6 +106,8 @@ Blog domain plugins under `plugins/*` in `openRin/Rin` (`entries` is locked):
 | `openRin/plugin-now` | IndieWeb `/now` status page (with automatic snapshot archive) and `/uses` gear list — zero-JS SSR with MCP tools |
 | `openRin/plugin-blog-cards` | Edge-generated dynamic SVG blog cards & shields-style badges (`/cards/*.svg`) with 4 themes and a live Admin preview studio |
 | `openRin/plugin-polls` | Article-embedded (`slots.afterProse`) and standalone `/polls` voting with single/multi choice, SHA-256 dedup, and R2 mirror hydration |
+| `openRin/plugin-downloads` | Article-embedded (`slots.afterProse`) and standalone `/downloads` download panels with multi-mirror links, copyable extract codes, live click counts, and R2 mirror hydration |
+| `openRin/plugin-showcase` | Product galleries (`/apps`) and landing pages (`/apps/:slug`) with optional homepage takeover, multi-platform vector download buttons, screenshot lightbox, JSON Feed 1.1 (`_openrin_product`) export, and `showcase:after-content` slot |
 
 ## Building Your Own Plugin or Theme
 

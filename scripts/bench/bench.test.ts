@@ -1,7 +1,10 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BUNDLED_MIGRATIONS } from "@openrin/db/migrations";
+import { BUNDLED_PLUGIN_MIGRATIONS } from "../../.rin/generated/plugin-migrations.ts";
 import {
   collectCoreClientFiles,
   parseAdminEntryAssets,
@@ -12,11 +15,13 @@ import { buildDashboardSite } from "./dashboard.ts";
 import { DASHBOARD_I18N, DASHBOARD_LOCALES } from "./dashboard-i18n.ts";
 import { DASHBOARD_METRICS_I18N } from "./dashboard-metrics-i18n.ts";
 import { classifyDelta, computeYAxisRange } from "./dashboard-scale.ts";
+import { computeTableWriteMultipliers, measureFreeTierBudget } from "./free-tier-budget.ts";
 import { appendSnapshot, getLatestBaseline } from "./history.ts";
 import {
   type BenchReport,
   type BenchSnapshot,
   computeLatencyStats,
+  type FreeTierBudgetReport,
   toMarkdownSummary,
 } from "./types.ts";
 
@@ -380,5 +385,162 @@ describe("bench helpers", () => {
     expect(classifyDelta(1, 1, "d1").status).toBe("unchanged");
     expect(classifyDelta(2, 1, "d1").status).toBe("up");
     expect(classifyDelta(1, 2, "d1").status).toBe("down");
+  });
+
+  test("computeTableWriteMultipliers accounts for SQLite indexes including trimmed analytics indexes", () => {
+    const sqlite = new Database(":memory:");
+    try {
+      for (const m of [...BUNDLED_MIGRATIONS, ...BUNDLED_PLUGIN_MIGRATIONS]) sqlite.exec(m.sql);
+      const mult = computeTableWriteMultipliers(sqlite);
+      expect(mult.page_input_deps).toBe(3);
+      expect(mult.background_jobs).toBe(4);
+      expect(mult.entry_stats).toBe(1);
+      expect(mult.analytics_events).toBe(1);
+      expect(mult.entries).toBeGreaterThanOrEqual(2);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test("compareReports, renderPrComment, and buildDashboardSite handle budget reports and legacy snapshots", () => {
+    const makeBudget = (
+      d1Writes: number,
+      status: "ok" | "warn" | "critical",
+    ): FreeTierBudgetReport => ({
+      workload: {
+        publishedPosts: 30,
+        locales: 2,
+        pages: 4,
+        tags: 20,
+        comments: 40,
+        moments: 10,
+        friends: 8,
+        mediaAssets: 25,
+        mediaAssetAvgBytes: 153_600,
+        edgeHitsPerDay: 1_520,
+        edgeMissesPerDay: 380,
+        visitsPerDay: 2_000,
+      },
+      resources: [
+        {
+          id: "d1_rows_written",
+          dailyUsage: d1Writes,
+          dailyLimit: 100_000,
+          unit: "rows",
+          usagePct: (d1Writes / 100_000) * 100,
+          status,
+        },
+        {
+          id: "r2_storage_bytes",
+          dailyUsage: 4 * 1024 * 1024,
+          dailyLimit: 10 * 1024 * 1024 * 1024,
+          unit: "bytes",
+          usagePct: 0.04,
+          status: "ok",
+        },
+      ],
+      scenarios: [],
+      d1TableMultipliers: { page_input_deps: 3 },
+    });
+
+    // Legacy snapshot without budget remains clean
+    const legacyCmp = compareReports(makeReport(), makeReport());
+    expect(legacyCmp.budget).toHaveLength(0);
+    expect(legacyCmp.warnings).toHaveLength(0);
+
+    // Budget regression >15% when usage >=2% triggers warning
+    const base = makeReport({ budget: makeBudget(5_000, "ok") });
+    const regressed = makeReport({ budget: makeBudget(6_500, "ok") });
+    const regCmp = compareReports(regressed, base);
+    expect(regCmp.budget.find((r) => r.id === "d1_rows_written")?.warn).toBe(true);
+    expect(regCmp.warnings.some((w) => w.includes("d1_rows_written"))).toBe(true);
+
+    // High usage status !== ok triggers warning even without baseline
+    const warnOnly = compareReports(makeReport({ budget: makeBudget(55_000, "warn") }), null);
+    expect(warnOnly.warnings.some((w) => w.includes("warn"))).toBe(true);
+
+    const comment = renderPrComment(
+      regressed,
+      {
+        sha: "1234567abcdef",
+        shortSha: "1234567",
+        timestamp: "2026-12-21T00:00:00.000Z",
+        message: "base",
+        ref: "main",
+        report: base,
+      },
+      { headSha: "deadbeef12345" },
+    );
+    expect(comment).toContain("#### Cloudflare Free-Tier Daily Budget");
+    expect(comment).toContain("d1_rows_written");
+
+    const dir = mkdtempSync(join(tmpdir(), "rin-bench-budget-site-"));
+    try {
+      const history = appendSnapshot(null, {
+        sha: "abc1234567",
+        shortSha: "abc1234",
+        timestamp: "2026-12-22T00:00:00.000Z",
+        message: "budget snapshot",
+        ref: "main",
+        report: regressed,
+      });
+      buildDashboardSite(history, dir);
+      const html = readFileSync(join(dir, "index.html"), "utf8");
+      const css = readFileSync(join(dir, "styles.css"), "utf8");
+      const js = readFileSync(join(dir, "app.js"), "utf8");
+      expect(html).toContain('data-tab="budget"');
+      expect(css).not.toMatch(/border-left|border-inline-start/);
+      expect(js).not.toContain("innerHTML");
+      expect(js).toContain("budget/d1_rows_written");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("measureFreeTierBudget returns all 9 Cloudflare Free-Tier resources", async () => {
+    const rinRoot = join(import.meta.dir, "../..");
+    const report = await measureFreeTierBudget(rinRoot);
+    const ids = report.resources.map((r) => r.id).sort();
+    expect(ids).toEqual([
+      "d1_rows_read",
+      "d1_rows_written",
+      "d1_storage_bytes",
+      "queue_ops",
+      "r2_class_a_ops",
+      "r2_class_b_ops",
+      "r2_storage_bytes",
+      "worker_cpu_p95_ms",
+      "worker_requests",
+    ]);
+    for (const r of report.resources) {
+      expect(Number.isFinite(r.dailyUsage)).toBe(true);
+      expect(r.dailyUsage).toBeGreaterThanOrEqual(0);
+      expect(r.dailyLimit).toBeGreaterThan(0);
+      expect(Number.isFinite(r.usagePct)).toBe(true);
+      // Wall-clock CPU latency varies by runner hardware (e.g., SSR on shared CI vCPUs);
+      // assert deterministic quota metrics strictly stay "ok".
+      if (r.id !== "worker_cpu_p95_ms") {
+        expect(r.status).toBe("ok");
+      }
+    }
+    expect(report.scenarios.length).toBe(10);
+    const byId = new Map(report.scenarios.map((s) => [s.id, s]));
+    expect(byId.has("entry_body_edit_burst_sync")).toBe(true);
+    expect(byId.has("entry_publish_full_sync")).toBe(true);
+    expect(byId.has("internal_noise_writes")).toBe(true);
+    // Guard sdk#91: internal plugin_tables / plugin_kv / analytics_events writes must never trigger mirror rebuilds
+    expect(byId.get("internal_noise_writes")?.r2ClassAPerOp).toBe(0);
+    expect(byId.get("internal_noise_writes")?.queueOpsPerOp).toBe(0);
+    // Guard steady-state diffing & background_jobs throttling: deploy refresh with unchanged hashes
+    // only updates background_jobs at milestone chunks (mult=4), whereas a regressed full
+    // page_input_deps rewrite (~1,339 rows * 2 * 3x ≈ 8,034) exceeds this cap by >100x.
+    expect(byId.get("deploy_refresh_steady")?.d1RowsWrittenPerOp ?? 999).toBeLessThan(60);
+    // Guard rapid body-only burst edits: must coalesce to targeted deps sync, never mirror:full.
+    expect(byId.get("entry_body_edit_burst_sync")?.r2ClassAPerOp ?? 999).toBeLessThan(15);
+    expect(byId.get("entry_body_edit_burst_sync")?.d1RowsWrittenPerOp ?? 999).toBeLessThan(300);
+    // Guard R2 page_input_deps & analytics spool offload: full sync and daily D1 writes stay low.
+    expect(byId.get("entry_publish_full_sync")?.d1RowsWrittenPerOp ?? 999).toBeLessThan(150);
+    const d1Written = report.resources.find((r) => r.id === "d1_rows_written");
+    expect(d1Written?.dailyUsage ?? Number.POSITIVE_INFINITY).toBeLessThan(4_000);
   });
 });

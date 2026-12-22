@@ -21,6 +21,7 @@ export const mediaAdmin = {
     refEntry: "Post · {{label}}",
     refMoment: "Moment · {{label}}",
     refFriend: "Friend · {{label}}",
+    refComment: "Comment · {{label}}",
     refUserAvatar: "Avatar · {{label}}",
     refSiteAvatar: "Site Avatar",
     refSiteFavicon: "Site Favicon",
@@ -81,6 +82,21 @@ export const mediaAdmin = {
       "Failed to generate BlurHash for {{count}} image(s) (CORS or decode restriction)",
     blurhashNone: "All supported images already have BlurHash placeholders.",
     blurhashClose: "Close",
+    taskCompress: "Compress media images",
+    taskBackfillRefs: "Backfill media references",
+    taskBackfillRefsReason:
+      "Media reference index not yet built (auto-runs once on Media Library visit when >20 files exist)",
+    taskBackfillRefsRunning:
+      "Scanning site settings, friends, moments, comments, and articles to index media usage ({{scanned}} records scanned, {{refs}} references indexed)",
+    taskBackfillRefsDone:
+      "Scanned {{scanned}} records and indexed {{refs}} media references for Media Library usage counts and unused-file cleanup",
+    backfillStageLight: "Site settings & friends",
+    backfillStageEntries: "Posts & pages",
+    backfillStageMoments: "Moments",
+    backfillStageComments: "Comments",
+    backfillStageDone: "Completed",
+    taskRewriteUrls: "Rewrite media URLs",
+    taskBatchDelete: "Delete media assets",
   },
   adminSettings: {
     rewriteMediaUrls: "Sync Existing Media URLs",

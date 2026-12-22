@@ -16,15 +16,18 @@ import {
   RinSelect,
 } from "@openrin/ui";
 import { ArrowLeft, Check, ExternalLink, Trash2, X } from "lucide-vue-next";
-import CommentEditDialog from "./CommentEditDialog.vue";
+import { defineAsyncComponent } from "vue";
 import CommentEntrySummariesList from "./CommentEntrySummariesList.vue";
 import CommentItemCard from "./CommentItemCard.vue";
 import { ADMIN_COMMENTS_PAGE_SIZE, useCommentsPage } from "./use-comments-page.ts";
+
+const CommentEditDialog = defineAsyncComponent(() => import("./CommentEditDialog.vue"));
 
 const {
   t,
   siteTimeZone,
   filter,
+  pendingCount,
   page,
   total,
   selectedEntryId,
@@ -77,10 +80,10 @@ const {
           <h2 class="rin-text" data-size="sm" data-weight="semibold" data-truncate="true" style="margin: 0;">
             {{ activeEntryTitle }}
           </h2>
-          <RinBadge v-if="activeEntrySummary" tone="muted">
+          <span v-if="activeEntrySummary" class="rin-text" data-size="xs" data-tone="muted" style="font-variant-numeric: tabular-nums;">
             {{ t("adminComments.commentsCount", { count: activeEntrySummary.totalCount }) }}
-          </RinBadge>
-          <RinBadge v-if="activeEntrySummary && activeEntrySummary.pendingCount > 0" tone="warning">
+          </span>
+          <RinBadge v-if="activeEntrySummary && activeEntrySummary.pendingCount > 0" variant="counter" tone="warning">
             {{ t("adminComments.pendingCount", { count: activeEntrySummary.pendingCount }) }}
           </RinBadge>
         </RinRow>
@@ -121,6 +124,9 @@ const {
             (['', 'pending', 'approved', 'rejected'] as const).map((tab) => ({
               value: tab,
               label: tab ? statusLabel(tab) : t('common.all'),
+              ...(tab === 'pending' && pendingCount > 0
+                ? { count: pendingCount, countTone: 'warning' as const }
+                : {}),
             }))
           "
           @update:model-value="selectFilter($event as '' | CommentStatus)"
@@ -237,6 +243,7 @@ const {
     </AdminBatchBar>
 
     <CommentEditDialog
+      v-if="editingComment"
       v-model:content="editContent"
       :open="Boolean(editingComment)"
       :saving="savingEdit"

@@ -1,11 +1,15 @@
 import "@openrin/blog-core/events";
 import { registerBlogPermissions } from "@openrin/blog-core/rbac";
 import { prepareCacheEpochBumpStatement } from "@openrin/core";
-import { defineServerPlugin } from "@openrin/plugin-kernel/server";
+import { defineServerPlugin, type MarkdownService } from "@openrin/plugin-kernel/server";
 import { registerMcpToolList } from "@openrin/server/mcp-helpers";
 import { registerMomentsServerErrors } from "./i18n/server-errors.ts";
 import { MOMENTS_MIGRATIONS } from "./migrations.ts";
 import { MOMENTS_MCP_TOOLS } from "./server/mcp-tools.ts";
+import {
+  registerMomentsMediaHooks,
+  registerMomentsMediaRewriteHooks,
+} from "./server/media-hooks.ts";
 
 registerBlogPermissions();
 registerMomentsServerErrors();
@@ -19,12 +23,22 @@ export const momentsServerPlugin = defineServerPlugin({
   defaultEnabled: true,
   ownedTables: ["moments"],
   migrations: MOMENTS_MIGRATIONS,
-  inject: { required: ["router"], optional: ["queue", "mcp"] },
+  inject: { required: ["router"], optional: ["queue", "mcp", "markdown", "cache"] },
   apply(ctx) {
     const router = ctx.require("router");
+    let markdownService: MarkdownService | null = null;
+    ctx.inject(["markdown"], (mdCtx) => {
+      markdownService = mdCtx.require("markdown");
+      mdCtx.onDispose(() => {
+        markdownService = null;
+      });
+    });
+
     ctx.onDispose(
       router.lazy("/v1/moments", () =>
-        import("./server/moments.ts").then((m) => m.createMomentsRoutes(ctx.emit)),
+        import("./server/moments.ts").then((m) =>
+          m.createMomentsRoutes(ctx.emit, () => markdownService?.getHooks()),
+        ),
       ),
     );
 
@@ -33,57 +47,82 @@ export const momentsServerPlugin = defineServerPlugin({
       { path: "/moments", changefreq: "daily", priority: 0.6 },
     ]);
 
+    ctx.on("media:collect-live-refs", registerMomentsMediaHooks);
+    ctx.on("media:rewrite-urls", registerMomentsMediaRewriteHooks);
+
     ctx.inject(["queue"], (qPluginCtx) => {
       const queue = qPluginCtx.require("queue");
       qPluginCtx.onDispose(
-        queue.register("moments:compile", async (data, qCtx) => {
-          const momentId = Number(data.momentId);
-          if (!Number.isInteger(momentId) || momentId < 1) return;
-          const db = qCtx.db as unknown as D1Database;
-          const row = await db
-            .prepare("SELECT id, content_md, translations_json FROM moments WHERE id = ? LIMIT 1")
-            .bind(momentId)
-            .first<{ id: number; content_md: string; translations_json: string }>();
-          if (!row) return;
+        queue.register(
+          "moments:compile",
+          async (data, qCtx) => {
+            const momentId = Number(data.momentId);
+            if (!Number.isInteger(momentId) || momentId < 1) return;
+            const db = qCtx.db as unknown as D1Database;
+            const row = await db
+              .prepare("SELECT id, content_md, translations_json FROM moments WHERE id = ? LIMIT 1")
+              .bind(momentId)
+              .first<{ id: number; content_md: string; translations_json: string }>();
+            if (!row) return;
 
-          const { renderMarkdownEdgeFallback } = await import("@openrin/markdown/edge");
-          const compiled = await renderMarkdownEdgeFallback(row.content_md);
-          let nextTranslationsJson = row.translations_json || "{}";
-          try {
-            const parsed = JSON.parse(nextTranslationsJson) as Record<
-              string,
-              { contentMd?: string; renderedHtml?: string }
-            >;
-            if (parsed && typeof parsed === "object") {
-              const updated: Record<string, { contentMd: string; renderedHtml: string }> = {};
-              for (const [loc, tr] of Object.entries(parsed)) {
-                if (tr?.contentMd) {
-                  updated[loc] = {
-                    contentMd: tr.contentMd,
-                    renderedHtml: (await renderMarkdownEdgeFallback(tr.contentMd)).renderedHtml,
-                  };
+            const { renderMarkdownEdgeFallback } = await import("@openrin/markdown/edge");
+            const compileOpts = { ...markdownService?.getHooks(), allowStyleBlocks: true };
+            const compiled = await renderMarkdownEdgeFallback(row.content_md, compileOpts);
+            let nextTranslationsJson = row.translations_json || "{}";
+            try {
+              const parsed = JSON.parse(nextTranslationsJson) as Record<
+                string,
+                { contentMd?: string; renderedHtml?: string }
+              >;
+              if (parsed && typeof parsed === "object") {
+                const updated: Record<string, { contentMd: string; renderedHtml: string }> = {};
+                for (const [loc, tr] of Object.entries(parsed)) {
+                  if (tr?.contentMd) {
+                    updated[loc] = {
+                      contentMd: tr.contentMd,
+                      renderedHtml: (await renderMarkdownEdgeFallback(tr.contentMd, compileOpts))
+                        .renderedHtml,
+                    };
+                  }
                 }
+                nextTranslationsJson = JSON.stringify(updated);
               }
-              nextTranslationsJson = JSON.stringify(updated);
+            } catch (err) {
+              console.error(
+                `[moments] Failed to parse translations_json for moment ${momentId}:`,
+                err,
+              );
             }
-          } catch {
-            // Keep existing translations JSON if malformed
-          }
 
-          const nowIso = new Date().toISOString();
-          await db.batch([
-            db
-              .prepare(
-                "UPDATE moments SET rendered_html = ?, translations_json = ?, updated_at = ? WHERE id = ?",
-              )
-              .bind(compiled.renderedHtml, nextTranslationsJson, nowIso, momentId),
-            prepareCacheEpochBumpStatement(db, nowIso),
-          ]);
-        }),
+            const nowIso = new Date().toISOString();
+            await db.batch([
+              db
+                .prepare(
+                  "UPDATE moments SET rendered_html = ?, translations_json = ?, updated_at = ? WHERE id = ?",
+                )
+                .bind(compiled.renderedHtml, nextTranslationsJson, nowIso, momentId),
+              prepareCacheEpochBumpStatement(db, nowIso),
+            ]);
+          },
+          {
+            pluginId: "moments",
+            title: "adminMoments.taskCompile",
+            permission: "moments:manage:any",
+            cacheScope: "moments",
+            retryable: true,
+          },
+        ),
       );
     });
 
     registerMcpToolList(ctx, MOMENTS_MCP_TOOLS);
+
+    ctx.inject(["cache"], (cacheCtx) => {
+      const cache = cacheCtx.require("cache");
+      if (cache.registerTableProvenance) {
+        cacheCtx.onDispose(cache.registerTableProvenance({ table: "moments", structural: true }));
+      }
+    });
   },
 });
 

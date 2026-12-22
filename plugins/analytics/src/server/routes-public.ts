@@ -6,10 +6,11 @@ import type { InferOutput } from "@openrin/contracts";
 import { Router } from "@openrin/contracts/router";
 import { parseLockedEnvIds } from "@openrin/core";
 import type { ServerEnv } from "@openrin/server";
-import { setCacheScope, skipD1Bookmark } from "@openrin/server/cache-scope";
+import { skipD1Bookmark } from "@openrin/server/d1-session";
 import {
   AppError,
   handleAppError,
+  isD1ReadOnlyOrQuotaError,
   localizedErrorPayload,
   validateJson,
 } from "@openrin/server/errors";
@@ -57,12 +58,19 @@ export interface AnalyticsVisitSinkInput {
   pagePath: string;
   ip: string;
   region: string;
+  referer?: string;
   entryId?: number;
 }
 
 export interface AnalyticsVisitSink {
   isEnabledFromSettingsJson(rawJson: string | undefined): boolean;
   normalizeRegionKey(request: Request): string;
+  usesR2Spool?(env?: ServerEnv["Bindings"]): boolean;
+  sanitizeRefererUrl?(
+    rawReferer: string | null | undefined,
+    siteOrigin?: string | null,
+    currentPagePath?: string | null,
+  ): string;
   prepareVisitStatement(
     db: D1Database,
     input: AnalyticsVisitSinkInput,
@@ -73,6 +81,7 @@ export interface AnalyticsVisitSink {
     input: AnalyticsVisitSinkInput,
     env?: ServerEnv["Bindings"],
   ): Promise<void>;
+  maybeCompactInBackground?(env?: ServerEnv["Bindings"]): void;
 }
 
 export type AnalyticsVisitSinkProvider = () => AnalyticsVisitSink | null;
@@ -122,7 +131,7 @@ async function runEntryVisitWrite(
   nextHll: string | null,
   nowIso: string,
   sink: AnalyticsVisitSink | null,
-  insightInput: { pagePath: string; ip: string; region: string },
+  insightInput: { pagePath: string; ip: string; region: string; referer?: string },
   env: ServerEnv["Bindings"],
 ): Promise<void> {
   const entryStatsStmt =
@@ -141,12 +150,37 @@ async function runEntryVisitWrite(
     return;
   }
 
+  if (sink.usesR2Spool?.(env)) {
+    const [, spoolErr] = await Promise.all([
+      entryStatsStmt.run(),
+      sink
+        .recordVisit(
+          db,
+          {
+            pagePath: insightInput.pagePath,
+            ip: insightInput.ip,
+            region: insightInput.region,
+            referer: insightInput.referer,
+            entryId,
+          },
+          env,
+        )
+        .then(() => null)
+        .catch((err) => err),
+    ]);
+    if (spoolErr) {
+      console.warn("[analytics] R2 spool visit write failed:", spoolErr);
+    }
+    return;
+  }
+
   const bucketStmt = sink.prepareVisitStatement(
     db,
     {
       pagePath: insightInput.pagePath,
       ip: insightInput.ip,
       region: insightInput.region,
+      referer: insightInput.referer,
       entryId,
     },
     env,
@@ -155,7 +189,10 @@ async function runEntryVisitWrite(
     await db.batch([bucketStmt, entryStatsStmt]);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (!message.includes("no such table: analytics_buckets")) {
+    if (
+      !message.includes("no such table: analytics_events") &&
+      !message.includes("no such table: analytics_buckets")
+    ) {
       throw error;
     }
     await entryStatsStmt.run();
@@ -187,7 +224,10 @@ export function createPublicAnalyticsRoutes(getVisitSink?: AnalyticsVisitSinkPro
       const [modRes, entryRes] = await timing.time("d1_read", () =>
         db.batch<SettingRow | StatReadRow>([modStmt, entryStmt]),
       );
-      assertAnalyticsEnabled((modRes?.results[0] as SettingRow | undefined)?.value_json);
+      assertAnalyticsEnabled(
+        (modRes?.results[0] as SettingRow | undefined)?.value_json,
+        c.env.RIN_FORCE_PLUGINS,
+      );
       row = entryRes?.results[0] as StatReadRow | undefined;
     }
     if (!row) {
@@ -208,17 +248,24 @@ export function createPublicAnalyticsRoutes(getVisitSink?: AnalyticsVisitSinkPro
     rateLimit({ scope: "analytics:visit", limit: 120, windowSec: 60 }),
     validateJson(RecordVisitSchema, "analytics.invalidVisitPayload"),
     async (c) => {
-      setCacheScope(c, "none");
       skipD1Bookmark(c);
       const db = c.get("rawDb");
       const timing = c.get("timing");
-      const { entryId, path } = c.req.valid<InferOutput<typeof RecordVisitSchema>>("json");
+      const {
+        entryId,
+        path,
+        referer: bodyReferer,
+      } = c.req.valid<InferOutput<typeof RecordVisitSchema>>("json");
       const ip =
         c.req.header("cf-connecting-ip") ??
         c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ??
         "anon";
       const sink = getVisitSink?.() ?? null;
       const region = sink ? sink.normalizeRegionKey(c.req.raw) : "unknown";
+      const siteOrigin = c.env.SITE_ORIGIN || new URL(c.req.url).origin;
+      const rawReferer = bodyReferer?.trim() || c.req.header("referer") || "";
+      const resolveSafeReferer = (targetPath: string) =>
+        sink?.sanitizeRefererUrl ? sink.sanitizeRefererUrl(rawReferer, siteOrigin, targetPath) : "";
 
       if (entryId === undefined) {
         const warmStates = await readWarmModuleStates(c, db);
@@ -241,17 +288,33 @@ export function createPublicAnalyticsRoutes(getVisitSink?: AnalyticsVisitSinkPro
             params: { featureId: "analytics-insights" },
           });
         }
-        await timing.time("d1_write", () =>
-          sink.recordVisit(
-            db,
-            {
-              pagePath: path || "/",
-              ip,
-              region,
-            },
-            c.env,
-          ),
-        );
+        const visitPath = path || "/";
+        try {
+          await timing.time("d1_write", () =>
+            sink.recordVisit(
+              db,
+              {
+                pagePath: visitPath,
+                ip,
+                region,
+                referer: resolveSafeReferer(visitPath),
+              },
+              c.env,
+            ),
+          );
+        } catch (err) {
+          if (isD1ReadOnlyOrQuotaError(err)) {
+            console.warn(
+              "[analytics] Skipping page visit write due to D1 read-only/quota limit:",
+              err,
+            );
+            c.header("Cache-Control", "no-store");
+            c.header("X-Rin-Degraded", "d1-write-quota");
+            return c.json({ ok: true, degraded: true });
+          }
+          throw err;
+        }
+        sink.maybeCompactInBackground?.(c.env);
         c.header("Cache-Control", "no-store");
         return c.json({ ok: true });
       }
@@ -304,18 +367,37 @@ export function createPublicAnalyticsRoutes(getVisitSink?: AnalyticsVisitSinkPro
       const nowIso = new Date().toISOString();
       const pagePath = path || buildEntryPath({ id: entryId, slug: row.slug, type: row.type });
 
-      await timing.time("d1_write", () =>
-        runEntryVisitWrite(
-          db,
-          entryId,
-          nextPv,
-          hllToWrite,
-          nowIso,
-          activeSink,
-          { pagePath, ip, region },
-          c.env,
-        ),
-      );
+      try {
+        await timing.time("d1_write", () =>
+          runEntryVisitWrite(
+            db,
+            entryId,
+            nextPv,
+            hllToWrite,
+            nowIso,
+            activeSink,
+            { pagePath, ip, region, referer: resolveSafeReferer(pagePath) },
+            c.env,
+          ),
+        );
+      } catch (err) {
+        if (isD1ReadOnlyOrQuotaError(err)) {
+          console.warn(
+            "[analytics] Skipping entry visit write due to D1 read-only/quota limit:",
+            err,
+          );
+          c.header("Cache-Control", "no-store");
+          c.header("X-Rin-Degraded", "d1-write-quota");
+          return c.json({
+            entryId,
+            pv: row.pv ?? 0,
+            uv: row.hll_data ? estimateHllCount(row.hll_data) : 0,
+            degraded: true,
+          });
+        }
+        throw err;
+      }
+      activeSink?.maybeCompactInBackground?.(c.env);
 
       const dto: EntryStatsDTO = {
         entryId,

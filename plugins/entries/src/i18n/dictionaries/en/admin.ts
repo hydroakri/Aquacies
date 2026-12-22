@@ -55,6 +55,10 @@ export const entriesAdmin = {
     staleRendersDone: "Re-rendered {{count}} translation(s)",
     staleRendersDoneWithErrors: "Re-render finished: {{completed}} updated, {{failed}} failed",
     staleRendersFailed: "Failed to re-render outdated posts",
+    staleRendersQueued: "Background re-render started — track progress in the task panel.",
+    taskCompile: "Compile article Markdown",
+    taskAiTranslate: "AI batch translation",
+    taskRerenderStale: "Re-render outdated posts",
   },
   adminEditor: {
     newEntry: "New Entry",
@@ -62,6 +66,7 @@ export const entriesAdmin = {
     viewEntry: "View Page",
     aiSummary: "AI Summary",
     summarizing: "Summarizing...",
+    saveDraft: "Save Draft",
     publish: "Publish",
     slug: "Slug",
     slugPlaceholder: "Leave blank to use entry ID",
@@ -142,6 +147,8 @@ export const entriesAdmin = {
     translateApplied: "Translations merged and applied",
     translateSelectAtLeastOne: "Select at least one target locale",
     translateSelectBlocksEmpty: "Select at least one block to translate",
+    embedNotFound: "Embed not found or hidden",
+    embedLoadFailed: "Failed to load embed preview",
   },
   adminSettings: {
     entriesReadingSection: "Display & Reading",

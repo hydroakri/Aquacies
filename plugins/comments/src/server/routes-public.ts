@@ -11,11 +11,13 @@ import {
 import type { InferOutput } from "@openrin/contracts";
 import { Router } from "@openrin/contracts/router";
 import { DEFAULT_I18N_SETTINGS, SETTING_KEYS } from "@openrin/core";
-import type { PluginRuntimeContext } from "@openrin/plugin-kernel/server";
-import type { StoredTurnstilePublic, TurnstileService } from "@openrin/plugin-turnstile/server";
-import type { RinEnv, ServerEnv } from "@openrin/server";
+import type {
+  PluginRuntimeContext,
+  StoredTurnstilePublic,
+  TurnstileService,
+} from "@openrin/plugin-kernel/server";
+import type { ServerEnv } from "@openrin/server";
 import { resolveTaskQueue } from "@openrin/server/bindings";
-import { resourceCacheScope, setCacheScope } from "@openrin/server/cache-scope";
 import { AppError, validateJson } from "@openrin/server/errors";
 import { checkRateLimit, rateLimit } from "@openrin/server/rate-limit";
 import { safeJsonParse } from "@openrin/server/utils";
@@ -60,6 +62,7 @@ export function createPublicCommentsRoutes(
     const commentsCfg = parseCommentsConfigJson(cfgRow?.value_json);
     const rows = (rowsRes?.results ?? []) as PublicCommentRow[];
 
+    c.header("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=300");
     return c.json({ items: rows.map((r) => mapPublicCommentRow(r, commentsCfg)) });
   });
 
@@ -194,7 +197,7 @@ export function createPublicCommentsRoutes(
 
       if (!isAdmin && commentsCfg.cooldownSeconds > 0) {
         const cooldownKey = user ? `user:${user.id}` : `ip:${ip}`;
-        const cooldown = await checkRateLimit({} as RinEnv, {
+        const cooldown = await checkRateLimit(c.env, {
           scope: `comments:cooldown:${commentsCfg.cooldownSeconds}`,
           key: cooldownKey,
           limit: 1,
@@ -255,8 +258,8 @@ export function createPublicCommentsRoutes(
         normalizePostPermalinkFormat(entriesCfg.postPermalinkFormat),
       );
 
+      const siteOrigin = resolveSiteOrigin(c.env.SITE_ORIGIN, c.req.url);
       if (resolveTaskQueue(c.env)) {
-        const siteOrigin = resolveSiteOrigin(c.env.SITE_ORIGIN, c.req.url);
         await enqueuePublicCommentNotifications(c.env, {
           dto,
           status,
@@ -287,12 +290,12 @@ export function createPublicCommentsRoutes(
           pagePath,
           ip,
           region: /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : "unknown",
+          referer: c.req.header("referer") ?? "",
+          siteOrigin,
         })
         .catch(() => {});
 
       if (emitPromise) await emitPromise;
-      const scope = status === "approved" ? resourceCacheScope("comment", row.entry_id) : "none";
-      setCacheScope(c, scope);
       return c.json({ comment: dto }, 201);
     },
   );

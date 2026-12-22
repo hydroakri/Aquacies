@@ -1,4 +1,4 @@
-import { canManageEntry } from "@openrin/blog-core";
+import { canManageEntry, syncEntryEmbeds } from "@openrin/blog-core";
 import { UpsertEntrySchema } from "@openrin/blog-core/contracts";
 import type { InferOutput, RinD1Database, SupportedLocale } from "@openrin/contracts";
 import type { Router } from "@openrin/contracts/router";
@@ -7,15 +7,15 @@ import { prepUpdate } from "@openrin/db";
 import { RENDER_VERSION } from "@openrin/markdown/text";
 import type { PluginRuntimeContext } from "@openrin/plugin-kernel/server";
 import type { ServerEnv } from "@openrin/server";
-import { resourceCacheScope, setCacheScope } from "@openrin/server/cache-scope";
 import { AppError, validateJson } from "@openrin/server/errors";
-import { enqueueTaskBatch, requireTaskQueue } from "@openrin/server/task-queue";
+import { requireTaskQueue } from "@openrin/server/task-queue";
 import { parseIdParam } from "@openrin/server/utils";
 import { buildCompileTaskPayload } from "./entries-create.ts";
 import {
   computeNextPinnedAt,
   DEFAULT_FEATURES_JSON,
   emitAfterPublish,
+  enqueueEntryCompileBatch,
   isUniqueSlugError,
   resolveEntryRefLabel,
   runWithPinnedAtFallback,
@@ -30,6 +30,9 @@ interface ExistingEntryRow {
   author_id: number;
   published_at: string | null;
   status: string;
+  listed?: number;
+  cover_image?: string | null;
+  category_id?: number | null;
   pinned?: number;
   pinned_at?: string | null;
   password_hash?: string | null;
@@ -126,22 +129,51 @@ export function registerEntryUpdateRoute(
       nowIso,
     );
 
+    const nextCoverImage = input.coverImage ?? null;
+    const nextListed = Boolean(input.listed);
+    const entryPatch: Record<string, unknown> = {
+      ...passwordUpdates,
+      updated_at: nowIso,
+    };
+    let anyEntryFieldChanged = Object.keys(passwordUpdates).length > 0;
+    if (nextSlug !== existing.slug) {
+      entryPatch.slug = nextSlug;
+      anyEntryFieldChanged = true;
+    }
+    if (input.type !== existing.type) {
+      entryPatch.type = input.type;
+      anyEntryFieldChanged = true;
+    }
+    if (input.status !== existing.status) {
+      entryPatch.status = input.status;
+      anyEntryFieldChanged = true;
+    }
+    if (nextCoverImage !== (existing.cover_image ?? null)) {
+      entryPatch.cover_image = nextCoverImage;
+      anyEntryFieldChanged = true;
+    }
+    if (nextPinned !== Boolean(existing.pinned)) {
+      entryPatch.pinned = nextPinned ? 1 : 0;
+      anyEntryFieldChanged = true;
+    }
+    if (nextListed !== Boolean(existing.listed)) {
+      entryPatch.listed = nextListed ? 1 : 0;
+      anyEntryFieldChanged = true;
+    }
+    if ((publishedAt ?? null) !== (existing.published_at ?? null)) {
+      entryPatch.published_at = publishedAt;
+      anyEntryFieldChanged = true;
+    }
+    const pinnedAtChanged =
+      nextPinned !== Boolean(existing.pinned) || (existing.pinned_at ?? null) !== nextPinnedAt;
+
     const buildEntryUpdate = (includePinnedAt: boolean) =>
       prepUpdate(
         db,
         "entries",
-        {
-          slug: nextSlug,
-          type: input.type,
-          status: input.status,
-          cover_image: input.coverImage ?? null,
-          pinned: nextPinned ? 1 : 0,
-          ...(includePinnedAt ? { pinned_at: nextPinnedAt } : {}),
-          listed: input.listed ? 1 : 0,
-          ...passwordUpdates,
-          published_at: publishedAt,
-          updated_at: nowIso,
-        },
+        includePinnedAt && pinnedAtChanged
+          ? { ...entryPatch, pinned_at: nextPinnedAt }
+          : entryPatch,
         { id },
       );
 
@@ -163,6 +195,7 @@ export function registerEntryUpdateRoute(
 
     const compileTasks: Array<{ type: string; data: Record<string, unknown> }> = [];
     let anySearchableChanged = removedLocales.length > 0;
+    let anyListMetaChanged = anyEntryFieldChanged || removedLocales.length > 0;
     for (const [sortOrder, tr] of input.translations.entries()) {
       const prev = prevByLocale.get(tr.locale);
       const aiSummary =
@@ -182,6 +215,14 @@ export function registerEntryUpdateRoute(
         prev.content_md !== tr.contentMd
       ) {
         anySearchableChanged = true;
+      }
+      if (
+        !prev ||
+        prev.title !== tr.title ||
+        prev.summary !== tr.summary ||
+        prev.sort_order !== sortOrder
+      ) {
+        anyListMetaChanged = true;
       }
 
       if (
@@ -208,42 +249,45 @@ export function registerEntryUpdateRoute(
         renderVersion = 0;
         compileTasks.push({ type: task.type, data: task.data });
       }
-      writeStmts.push(
-        db
-          .prepare(
-            `INSERT INTO entry_translations (entry_id, locale, title, summary, ai_summary, content_md, rendered_html, toc_json, features_json, render_version, render_mode, plain_text, sort_order, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(entry_id, locale) DO UPDATE SET
-               title = excluded.title,
-               summary = excluded.summary,
-               ai_summary = excluded.ai_summary,
-               content_md = excluded.content_md,
-               rendered_html = excluded.rendered_html,
-               toc_json = excluded.toc_json,
-               features_json = excluded.features_json,
-               render_version = excluded.render_version,
-               render_mode = excluded.render_mode,
-               plain_text = excluded.plain_text,
-               sort_order = excluded.sort_order,
-               updated_at = excluded.updated_at`,
-          )
-          .bind(
-            id,
-            tr.locale,
-            tr.title,
-            tr.summary,
-            aiSummary,
-            tr.contentMd,
-            renderedHtml,
-            prev?.toc_json ?? "[]",
-            prev?.features_json ?? DEFAULT_FEATURES_JSON,
-            renderVersion,
-            prev?.render_mode ?? "edge-fallback",
-            prev?.plain_text ?? "",
-            sortOrder,
-            nowIso,
-          ),
-      );
+      if (prev) {
+        const trPatch: Record<string, unknown> = { updated_at: nowIso };
+        if (tr.title !== prev.title) trPatch.title = tr.title;
+        if (tr.summary !== prev.summary) trPatch.summary = tr.summary;
+        if ((prev.ai_summary ?? null) !== aiSummary) trPatch.ai_summary = aiSummary;
+        if (prev.sort_order !== sortOrder) trPatch.sort_order = sortOrder;
+        if (!isUnchanged) {
+          trPatch.content_md = tr.contentMd;
+          trPatch.rendered_html = renderedHtml;
+          trPatch.render_version = renderVersion;
+        }
+        writeStmts.push(
+          prepUpdate(db, "entry_translations", trPatch, { entry_id: id, locale: tr.locale }),
+        );
+      } else {
+        writeStmts.push(
+          db
+            .prepare(
+              `INSERT INTO entry_translations (entry_id, locale, title, summary, ai_summary, content_md, rendered_html, toc_json, features_json, render_version, render_mode, plain_text, sort_order, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              id,
+              tr.locale,
+              tr.title,
+              tr.summary,
+              aiSummary,
+              tr.contentMd,
+              renderedHtml,
+              "[]",
+              DEFAULT_FEATURES_JSON,
+              renderVersion,
+              "edge-fallback",
+              "",
+              sortOrder,
+              nowIso,
+            ),
+        );
+      }
     }
 
     const host = c.get("pluginHost");
@@ -307,8 +351,22 @@ export function registerEntryUpdateRoute(
         )
       : undefined;
 
+    await syncEntryEmbeds(
+      db,
+      id,
+      input.translations.map((tr) => tr.contentMd),
+    );
     if (compileTasks.length > 0) {
-      await enqueueTaskBatch(c.env, compileTasks);
+      await enqueueEntryCompileBatch(c.env, c.get("rawDb"), compileTasks, {
+        entryId: id,
+        userId: user.id,
+      });
+      const categoryUnchanged =
+        input.categoryId === undefined ||
+        (input.categoryId ?? null) === (existing.category_id ?? null);
+      if (!anyListMetaChanged && categoryUnchanged) {
+        c.header("X-Rin-Task-Defer-Mirror", "1");
+      }
     }
 
     const skipFtsSync =
@@ -332,15 +390,6 @@ export function registerEntryUpdateRoute(
       }
     }
 
-    const deferStaticSync =
-      compileTasks.length > 0 && input.status === "published" && Boolean(c.env.SITE_ORIGIN?.trim());
-    setCacheScope(
-      c,
-      input.status === "published" || existing.status === "published"
-        ? resourceCacheScope("entry", id)
-        : "none",
-      { deferStaticSync },
-    );
     return c.json({
       id,
       slug: nextSlug,

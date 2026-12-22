@@ -1,3 +1,5 @@
+import { NAV_OVERFLOW_SOURCE } from "./nav-overflow.ts";
+
 function minifyInlineScript(source: string): string {
   const out: string[] = [];
   let inStr: '"' | "'" | null = null;
@@ -104,11 +106,22 @@ qa("[data-classic-menu-toggle]").forEach((tg)=>{
   tg.addEventListener("click",(ev)=>{ev.stopPropagation();setO(tg.getAttribute("aria-expanded")!=="true");});
   qa("a",menu).forEach((a)=>a.addEventListener("click",()=>setO(false)));
   onDoc("click",(ev)=>{if(!tg.contains(ev.target)&&!menu.contains(ev.target))setO(false);});
-  onDoc("keydown",(ev)=>{if(ev.key==="Escape")setO(false);});
+  onDoc("keydown",(ev)=>{if(ev.key==="Escape"&&tg.getAttribute("aria-expanded")==="true"){setO(false);if(typeof tg.focus==="function")tg.focus();}});
 });
 
 onDoc("click",(ev)=>{qa(".classic-rss-popover[open]").forEach((el)=>{if(!el.contains(ev.target))el.removeAttribute("open");});});
 onDoc("keydown",(ev)=>{if(ev.key==="Escape")qa(".classic-rss-popover[open]").forEach((el)=>el.removeAttribute("open"));});
+
+qa("[data-classic-dialog-open]").forEach((btn)=>{
+  const id=btn.dataset.classicDialogOpen;
+  const dlg=id?doc.getElementById(id):null;
+  if(!dlg||typeof dlg.showModal!=="function")return;
+  btn.addEventListener("click",()=>{if(!dlg.open)dlg.showModal();});
+  qa("[data-classic-dialog-close]",dlg).forEach((c)=>c.addEventListener("click",()=>dlg.close()));
+  let bd=false;
+  dlg.addEventListener("pointerdown",(ev)=>{bd=ev.target===dlg;});
+  dlg.addEventListener("click",(ev)=>{if(bd&&ev.target===dlg)dlg.close();bd=false;});
+});
 
 const resH=(link)=>{
   const h=link?link.getAttribute("href")||"":"";
@@ -181,7 +194,7 @@ const goH=(tg)=>{
 
 if(mToc){
   mToc.addEventListener("click",(ev)=>{
-    const l=ev.target&&ev.target.closest("a.classic-toc-link");
+    const l=ev.target&&ev.target.closest("a.rin-toc-link, a[data-rin-toc-link]");
     if(l){const tg=resH(l);if(tg){ev.preventDefault();goH(tg);}else mToc.removeAttribute("open");}
   });
 }
@@ -191,8 +204,8 @@ const bindToc=()=>{
   unbindToc();
   const dToc=q(".classic-desktop-toc");
   if(!dToc)return;
-  const list=q(".classic-toc-list",dToc);
-  const pairs=Array.from(qa("a.classic-toc-link[href^='#']",dToc)).map((l)=>{const h=resH(l);return h?{l,h}:null;}).filter(Boolean);
+  const list=q(".rin-toc-list, [data-rin-toc-list]",dToc);
+  const pairs=Array.from(qa("a.rin-toc-link[href^='#'], a[data-rin-toc-link][href^='#']",dToc)).map((l)=>{const h=resH(l);return h?{l,h}:null;}).filter(Boolean);
   let last=null,raf=0;
   const setA=(a)=>{
     if(!a)return;
@@ -214,7 +227,7 @@ const bindToc=()=>{
   };
   const sched=()=>{if(raf)return;raf=requestAnimationFrame(()=>{raf=0;sync();});};
   const onClick=(ev)=>{
-    const l=ev.target&&ev.target.closest("a.classic-toc-link");
+    const l=ev.target&&ev.target.closest("a.rin-toc-link, a[data-rin-toc-link]");
     if(!l)return;
     const tg=resH(l);
     if(tg){ev.preventDefault();setA(l);goH(tg);}else setA(l);
@@ -235,4 +248,5 @@ const bindToc=()=>{
 };
 bindToc();
 onDoc("rin:prose-unlocked",bindToc);
-})();`);
+})();
+${NAV_OVERFLOW_SOURCE}`);

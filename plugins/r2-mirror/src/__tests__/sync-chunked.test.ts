@@ -19,12 +19,13 @@ import {
   MANIFEST_KEY,
   MIRROR_BATCH_SIZE,
   MIRROR_DIRTY_KEY,
+  type MirrorChunkReceipt,
   type MirrorJobPlan,
   type MirrorRenderBatchPayload,
+  mirrorJobChunkKey,
   mirrorJobChunkPrefix,
   mirrorJobFinalizeLockKey,
   mirrorJobPlanKey,
-  PROGRESS_KEY,
   resolveMirrorBatchSize,
   SUMMARY_KEY,
 } from "../mirror/types.ts";
@@ -124,7 +125,17 @@ function createRealisticMockEnv(opts?: MockR2Options) {
   } as unknown as Queue<unknown>;
 
   const env = {
-    DB: { prepare: () => ({}), batch: async () => [] } as unknown as D1Database,
+    DB: {
+      prepare: () => ({
+        bind() {
+          return this;
+        },
+        first: async () => null,
+        all: async () => ({ results: [] }),
+        run: async () => ({ success: true, meta: { changes: 0 } }),
+      }),
+      batch: async () => [],
+    } as unknown as D1Database,
     SITE_BUCKET: bucket,
     TASK_QUEUE: queue,
     SITE_ORIGIN: "https://blog.example.com",
@@ -168,7 +179,7 @@ describe("r2-mirror parallel fan-out chunked sync", () => {
           await bucket.put(key, `<html>${p}</html>`);
           writtenKeys.push(key);
         }
-        return { writtenKeys, unchangedKeys: [], failedKeys: [], hashes: {} };
+        return { writtenKeys, unchangedKeys: [], failedKeys: [], hashes: {}, depEntries: [] };
       },
     );
     const finalizeSpy = spyOn(finalizeMod, "processMirrorFinalize");
@@ -260,20 +271,6 @@ describe("r2-mirror parallel fan-out chunked sync", () => {
     // Dirty marker cleared
     expect(stored.has(MIRROR_DIRTY_KEY)).toBe(false);
 
-    // Progress marked completed with accurate counts
-    const progress = JSON.parse(stored.get(PROGRESS_KEY)!) as {
-      status: string;
-      total: number;
-      completed: number;
-      written: number;
-      deleted: number;
-    };
-    expect(progress.status).toBe("completed");
-    expect(progress.total).toBe(15);
-    expect(progress.completed).toBe(15);
-    expect(progress.written).toBe(15);
-    expect(progress.deleted).toBe(2);
-
     // All temporary job artifacts (plan, lock, chunk receipts) cleaned up
     expect(stored.has(planKey)).toBe(false);
     expect(stored.has(mirrorJobFinalizeLockKey(jobId))).toBe(false);
@@ -315,7 +312,7 @@ describe("r2-mirror parallel fan-out chunked sync", () => {
           await bucket.put(key, `<html>${p}</html>`);
           writtenKeys.push(key);
         }
-        return { writtenKeys, unchangedKeys: [], failedKeys: [], hashes: {} };
+        return { writtenKeys, unchangedKeys: [], failedKeys: [], hashes: {}, depEntries: [] };
       },
     );
     spies.push(renderSpy);
@@ -389,6 +386,7 @@ describe("r2-mirror parallel fan-out chunked sync", () => {
       unchangedKeys: [],
       failedKeys: [],
       hashes: {},
+      depEntries: [],
     });
     spies.push(renderSpy);
 
@@ -530,10 +528,19 @@ describe("r2-mirror parallel fan-out chunked sync", () => {
     expect(written).toEqual(["index.html", "post/hello/index.html", "sitemap.xml"]);
     expect(siteSpy).toHaveBeenCalledTimes(1);
     expect(ssrSpy).toHaveBeenCalledTimes(2);
-    expect(ssrSpy.mock.calls[0]?.[3]).toEqual({ preloadedSite: fakeSite });
-    expect(ssrSpy.mock.calls[1]?.[3]).toEqual({ preloadedSite: fakeSite });
+    expect(ssrSpy.mock.calls[0]?.[3]).toMatchObject({
+      preloadedSite: fakeSite,
+      traceDeps: expect.any(Set),
+    });
+    expect(ssrSpy.mock.calls[1]?.[3]).toMatchObject({
+      preloadedSite: fakeSite,
+      traceDeps: expect.any(Set),
+    });
     expect(metaSpy).toHaveBeenCalledTimes(1);
-    expect(metaSpy.mock.calls[0]?.[3]).toEqual({ preloadedSite: fakeSite });
+    expect(metaSpy.mock.calls[0]?.[3]).toMatchObject({
+      preloadedSite: fakeSite,
+      traceDeps: expect.any(Set),
+    });
     expect(stored.has("index.html")).toBe(true);
     expect(stored.has("sitemap.xml")).toBe(true);
   });
@@ -562,6 +569,7 @@ describe("r2-mirror parallel fan-out chunked sync", () => {
         unchangedKeys: [],
         failedKeys: [],
         hashes: {},
+        depEntries: [],
       });
       spies.push(planSpy, r2CfgSpy, renderSpy);
 
@@ -681,7 +689,7 @@ describe("r2-mirror parallel fan-out chunked sync", () => {
 
     // 1. Transient failure succeeds on retry
     {
-      const { env, stored } = createRealisticMockEnv();
+      const { env } = createRealisticMockEnv();
       let batchAttempts = 0;
       env.TASK_QUEUE = {
         send: async () => {},
@@ -704,8 +712,6 @@ describe("r2-mirror parallel fan-out chunked sync", () => {
       );
       expect(res.queued).toBe(true);
       expect(batchAttempts).toBe(2);
-      const progress = JSON.parse(stored.get(PROGRESS_KEY)!) as { status: string };
-      expect(progress.status).toBe("running");
       planSpy.mockRestore();
       r2CfgSpy.mockRestore();
     }
@@ -783,18 +789,267 @@ describe("r2-mirror parallel fan-out chunked sync", () => {
     expect((thrown as { status?: number }).status).toBe(502);
     expect((thrown as Error).message).toContain("Queue Storage Limit Exceeded");
 
-    const progress = JSON.parse(stored.get(PROGRESS_KEY)!) as {
-      status: string;
-      finishedAt: string | null;
-      error?: string;
-    };
-    expect(progress.status).toBe("failed");
-    expect(progress.finishedAt).toBeTruthy();
-    expect(progress.error).toContain("Queue Storage Limit Exceeded");
-
     const orphanPlans = [...stored.keys()].filter(
       (k) => k.startsWith("_rin_mirror_job_") && k.endsWith(".json"),
     );
     expect(orphanPlans).toHaveLength(0);
+  });
+
+  test("finalizeSmallMirrorPlan preserves prior manifest keys for failed keys on full sync unless in keysToDelete", async () => {
+    const { env, bucket, stored } = createRealisticMockEnv();
+    stored.set(
+      MIRROR_DIRTY_KEY,
+      JSON.stringify({ dirty: true, updatedAt: "2026-01-01T00:00:00.000Z" }),
+    );
+    stored.set("post/fail-existing/index.html", "<html>prev</html>");
+    stored.set("post/deleted/index.html", "<html>old</html>");
+
+    const plan: planMod.PreparedMirrorPlan = {
+      scope: "full",
+      epoch: 11,
+      pathsToWrite: ["/", "/post/same", "/post/fail-existing", "/post/fail-new"],
+      keysToDelete: ["post/deleted/index.html"],
+      baseKeys: [],
+      prevKeys: [
+        "index.html",
+        "post/same/index.html",
+        "post/fail-existing/index.html",
+        "post/deleted/index.html",
+      ],
+      entryKeys: { "1": ["post/fail-existing/index.html"] },
+      prevHashes: {
+        "index.html": "hash-index-old",
+        "post/same/index.html": "hash-same",
+        "post/fail-existing/index.html": "hash-fail-existing",
+        "post/deleted/index.html": "hash-deleted",
+      },
+    };
+
+    await finalizeMod.finalizeSmallMirrorPlan(
+      bucket,
+      env,
+      "https://blog.example.com",
+      plan,
+      ["index.html"],
+      {
+        startedAt: "2026-01-02T00:00:00.000Z",
+        trackProgress: true,
+        unchangedKeys: ["post/same/index.html"],
+        failedKeys: [
+          "post/fail-existing/index.html",
+          "post/fail-new/index.html",
+          "post/deleted/index.html",
+        ],
+        hashes: {
+          "index.html": "hash-index-new",
+          "post/same/index.html": "hash-same",
+        },
+      },
+    );
+
+    const manifest = JSON.parse(stored.get(MANIFEST_KEY)!) as {
+      epoch: number;
+      keys: string[];
+      hashes: Record<string, string>;
+    };
+    expect(manifest.epoch).toBe(11);
+    expect(manifest.keys).toEqual([
+      "index.html",
+      "post/fail-existing/index.html",
+      "post/same/index.html",
+    ]);
+    expect(manifest.hashes).toEqual({
+      "index.html": "hash-index-new",
+      "post/same/index.html": "hash-same",
+      "post/fail-existing/index.html": "hash-fail-existing",
+    });
+    expect(stored.has("post/deleted/index.html")).toBe(false);
+    expect(stored.has("post/fail-existing/index.html")).toBe(true);
+    expect(stored.has(MIRROR_DIRTY_KEY)).toBe(true);
+  });
+
+  test("processMirrorFinalize preserves prior manifest keys for chunk failed keys on full sync (both via plan.prevKeys and fallback manifest)", async () => {
+    // 1. With plan.prevKeys carried on MirrorJobPlan
+    {
+      const { env, stored } = createRealisticMockEnv();
+      const jobId = "finalize-failed-with-prev-keys";
+      stored.set(
+        MIRROR_DIRTY_KEY,
+        JSON.stringify({ dirty: true, updatedAt: "2026-01-01T00:00:00.000Z" }),
+      );
+      stored.set("post/fail-chunk/index.html", "<html>existing</html>");
+      stored.set("post/deleted/index.html", "<html>stale</html>");
+
+      const plan: MirrorJobPlan = {
+        jobId,
+        scope: "full",
+        startedAt: "2026-01-02T00:00:00.000Z",
+        epoch: 12,
+        pathsToWrite: ["/", "/post/same", "/post/fail-chunk", "/post/fail-new"],
+        keysToDelete: ["post/deleted/index.html"],
+        writtenKeys: [],
+        baseKeys: [],
+        prevKeys: [
+          "index.html",
+          "post/same/index.html",
+          "post/fail-chunk/index.html",
+          "post/deleted/index.html",
+        ],
+        entryKeys: {},
+        prevHashes: {
+          "index.html": "hash-index-old",
+          "post/same/index.html": "hash-same",
+          "post/fail-chunk/index.html": "hash-fail-chunk",
+          "post/deleted/index.html": "hash-deleted",
+        },
+        totalChunks: 2,
+        totalPaths: 4,
+      };
+      stored.set(mirrorJobPlanKey(jobId), JSON.stringify(plan));
+
+      const receipt0: MirrorChunkReceipt = {
+        chunkIndex: 0,
+        writtenKeys: ["index.html"],
+        unchangedKeys: ["post/same/index.html"],
+        hashes: {
+          "index.html": "hash-index-new",
+          "post/same/index.html": "hash-same",
+        },
+        processed: 2,
+      };
+      const receipt1: MirrorChunkReceipt = {
+        chunkIndex: 1,
+        writtenKeys: [],
+        failedKeys: [
+          "post/fail-chunk/index.html",
+          "post/fail-new/index.html",
+          "post/deleted/index.html",
+        ],
+        processed: 2,
+      };
+      stored.set(mirrorJobChunkKey(jobId, 0), JSON.stringify(receipt0));
+      stored.set(mirrorJobChunkKey(jobId, 1), JSON.stringify(receipt1));
+
+      await processMirrorFinalize(env, {
+        jobId,
+        origin: "https://blog.example.com",
+        trackProgress: true,
+      });
+
+      const manifest = JSON.parse(stored.get(MANIFEST_KEY)!) as {
+        keys: string[];
+        hashes: Record<string, string>;
+      };
+      expect(manifest.keys).toEqual([
+        "index.html",
+        "post/fail-chunk/index.html",
+        "post/same/index.html",
+      ]);
+      expect(manifest.hashes).toEqual({
+        "index.html": "hash-index-new",
+        "post/same/index.html": "hash-same",
+        "post/fail-chunk/index.html": "hash-fail-chunk",
+      });
+      expect(stored.has("post/deleted/index.html")).toBe(false);
+      expect(stored.has("post/fail-chunk/index.html")).toBe(true);
+      expect(stored.has(MIRROR_DIRTY_KEY)).toBe(true);
+    }
+
+    // 2. Without plan.prevKeys (fallback to existing R2 manifest)
+    {
+      const { env, stored } = createRealisticMockEnv();
+      const jobId = "finalize-failed-fallback-manifest";
+      stored.set(
+        MANIFEST_KEY,
+        JSON.stringify({
+          epoch: 12,
+          keys: ["index.html", "post/fail-fallback/index.html", "post/deleted/index.html"],
+          entryKeys: {},
+          hashes: {
+            "index.html": "hash-index-old",
+            "post/fail-fallback/index.html": "hash-fail-fallback",
+            "post/deleted/index.html": "hash-deleted",
+          },
+        }),
+      );
+
+      const plan: MirrorJobPlan = {
+        jobId,
+        scope: "full",
+        startedAt: "2026-01-02T00:00:00.000Z",
+        epoch: 13,
+        pathsToWrite: ["/", "/post/fail-fallback"],
+        keysToDelete: ["post/deleted/index.html"],
+        writtenKeys: [],
+        baseKeys: [],
+        entryKeys: {},
+        prevHashes: {
+          "index.html": "hash-index-old",
+          "post/fail-fallback/index.html": "hash-fail-fallback",
+          "post/deleted/index.html": "hash-deleted",
+        },
+        totalChunks: 1,
+        totalPaths: 2,
+      };
+      stored.set(mirrorJobPlanKey(jobId), JSON.stringify(plan));
+      stored.set(
+        mirrorJobChunkKey(jobId, 0),
+        JSON.stringify({
+          chunkIndex: 0,
+          writtenKeys: ["index.html"],
+          failedKeys: ["post/fail-fallback/index.html"],
+          hashes: { "index.html": "hash-index-new" },
+          processed: 2,
+        } satisfies MirrorChunkReceipt),
+      );
+
+      await processMirrorFinalize(env, {
+        jobId,
+        origin: "https://blog.example.com",
+        trackProgress: false,
+      });
+
+      const manifest = JSON.parse(stored.get(MANIFEST_KEY)!) as {
+        epoch: number;
+        keys: string[];
+        hashes: Record<string, string>;
+      };
+      expect(manifest.epoch).toBe(13);
+      expect(manifest.keys).toEqual(["index.html", "post/fail-fallback/index.html"]);
+      expect(manifest.hashes).toEqual({
+        "index.html": "hash-index-new",
+        "post/fail-fallback/index.html": "hash-fail-fallback",
+      });
+    }
+
+    // 3. dispatchMirrorSyncChunked persists plan.prevKeys onto stored MirrorJobPlan
+    {
+      const { env, stored, sendBatchCalls } = createRealisticMockEnv();
+      const paths = Array.from({ length: 8 }, (_, i) => `/post/p-${i + 1}`);
+      const planSpy = spyOn(planMod, "prepareMirrorPlan").mockResolvedValue({
+        scope: "full",
+        epoch: 14,
+        pathsToWrite: paths,
+        keysToDelete: ["post/old/index.html"],
+        baseKeys: [],
+        prevKeys: ["index.html", "post/p-1/index.html", "post/old/index.html"],
+        entryKeys: {},
+      });
+      const r2CfgSpy = spyOn(storageMod, "readMirrorR2CacheConfig").mockResolvedValue(
+        DEFAULT_R2_CACHE_CONFIG,
+      );
+      spies.push(planSpy, r2CfgSpy);
+
+      await dispatchMirrorSyncChunked(env, "https://blog.example.com", { scope: "full" });
+      const firstMsg = sendBatchCalls[0]![0]!.body as { data: MirrorRenderBatchPayload };
+      const savedPlan = JSON.parse(
+        stored.get(mirrorJobPlanKey(firstMsg.data.jobId))!,
+      ) as MirrorJobPlan;
+      expect(savedPlan.prevKeys).toEqual([
+        "index.html",
+        "post/p-1/index.html",
+        "post/old/index.html",
+      ]);
+    }
   });
 });

@@ -311,7 +311,7 @@ describe("entries data integrity and incremental skip regressions", () => {
     } as unknown as RinEnv;
 
     const res = await translateEntryToLocale(spy.d1, 1, "zh-CN", { env: aiEnv });
-    expect(res).toEqual({ ok: true, skipped: false });
+    expect(res).toEqual({ ok: true, skipped: false, published: true });
 
     const trRows = sqlite
       .prepare("SELECT id, locale FROM entry_translations WHERE entry_id = 1 ORDER BY id ASC")
@@ -430,6 +430,36 @@ describe("entries data integrity and incremental skip regressions", () => {
     });
     expect(((await bulkPin.json()) as { affectedCount: number }).affectedCount).toBe(0);
 
+    // Bulk pin/unpin/delete on draft entry -> skips cache_epoch bump & emits scope none
+    const draft2Res = await req("/v1/admin/entries", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        slug: "draft-bulk-scope",
+        type: "post",
+        status: "draft",
+        translations: [{ locale: "en", title: "D2", summary: "", contentMd: "" }],
+      }),
+    });
+    const draft2 = (await draft2Res.json()) as { id: number };
+    const bulkDraftPin = await req("/v1/admin/entries/batch", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ ids: [draft2.id], action: "pin" }),
+    });
+    expect(bulkDraftPin.status).toBe(200);
+    expect(((await bulkDraftPin.json()) as { cacheEpoch: number }).cacheEpoch).toBe(0);
+    expect(readCacheEpoch()).toBe(epochStart);
+
+    const bulkDraftDel = await req("/v1/admin/entries/batch", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ ids: [draft2.id], action: "delete" }),
+    });
+    expect(bulkDraftDel.status).toBe(200);
+    expect(((await bulkDraftDel.json()) as { cacheEpoch: number }).cacheEpoch).toBe(0);
+    expect(readCacheEpoch()).toBe(epochStart);
+
     // Draft delete -> no epoch bump
     const delRes = await req(`/v1/admin/entries/${draft.id}`, {
       method: "DELETE",
@@ -437,6 +467,31 @@ describe("entries data integrity and incremental skip regressions", () => {
     });
     expect(delRes.status).toBe(200);
     expect(readCacheEpoch()).toBe(epochStart);
+  });
+
+  test("GET /v1/entries/:slug emits ETag and returns 304 on matching If-None-Match", async () => {
+    const { req, authHeaders } = await setupIntegrityEnv();
+    const createRes = await req("/v1/admin/entries", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        slug: "etag-check",
+        type: "post",
+        status: "published",
+        translations: [{ locale: "en", title: "ETag Post", summary: "", contentMd: "Hello" }],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+
+    const res1 = await req("/v1/entries/etag-check");
+    expect(res1.status).toBe(200);
+    const etag = res1.headers.get("ETag");
+    expect(etag).toBeTruthy();
+    expect(res1.headers.get("Cache-Control")).toContain("s-maxage=");
+
+    const res304 = await req("/v1/entries/etag-check", { headers: { "If-None-Match": etag! } });
+    expect(res304.status).toBe(304);
+    expect(res304.headers.get("ETag")).toBe(etag);
   });
 
   test("feeds return 404 in 0 D1 RTTs for invalid locale and support ETag/304; sitemap batches categories in 1 RTT and supports ETag/304", async () => {
@@ -458,7 +513,57 @@ describe("entries data integrity and incremental skip regressions", () => {
       .run(now);
 
     const meta = createPublicMetaApp({
-      extraRoutes: [registerFeedRoutes, registerSitemapRoute],
+      extraRoutes: [
+        (app) => {
+          app.use("*", async (c, next) => {
+            c.set("pluginHost", {
+              kernel: {
+                events: {
+                  async serial(name: string, payload: unknown) {
+                    if (name === "sitemap:batch-plan") {
+                      const p = payload as {
+                        db: D1Database;
+                        statements: unknown[];
+                        applyResults: Array<
+                          (
+                            results: ReadonlyArray<{ results?: unknown[] }>,
+                            offset: number,
+                            urls: Array<{ path: string; lastmod?: string }>,
+                          ) => number
+                        >;
+                      };
+                      p.statements.push(
+                        p.db.prepare(
+                          "SELECT slug, updated_at FROM categories ORDER BY sort_order ASC, id ASC",
+                        ),
+                      );
+                      p.applyResults.push((results, offset, urls) => {
+                        urls.push({ path: "/categories" });
+                        for (const row of (results[offset]?.results ?? []) as Array<{
+                          slug: string;
+                          updated_at?: string | null;
+                        }>) {
+                          urls.push({
+                            path: `/categories/${row.slug}`,
+                            lastmod: row.updated_at ? row.updated_at.slice(0, 10) : undefined,
+                          });
+                        }
+                        return 1;
+                      });
+                    }
+                  },
+                  async waterfall(_name: string, initial: unknown) {
+                    return initial;
+                  },
+                },
+              },
+            } as never);
+            await next();
+          });
+        },
+        registerFeedRoutes,
+        registerSitemapRoute,
+      ],
     });
 
     // Invalid locale feed -> 404 in 0 D1 queries/batches
@@ -493,6 +598,105 @@ describe("entries data integrity and incremental skip regressions", () => {
       env,
     );
     expect(sm304.status).toBe(304);
+  });
+
+  test("sitemap emits XSLT declaration, omits single-locale hreflang, preserves multi-locale hreflang, and serves /sitemap.xsl in 0 D1 RTTs", async () => {
+    const { spy, env, now, sqlite } = await setupIntegrityEnv();
+    sqlite
+      .prepare(
+        "INSERT INTO site_settings (key, value_json, is_public, updated_at) VALUES (?, ?, 1, ?) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+      )
+      .run(
+        "i18n.config",
+        JSON.stringify({ defaultLocale: "zh-CN", enabledLocales: ["zh-CN", "en"] }),
+        now,
+      );
+
+    // Insert one single-locale post and one dual-locale post
+    const singlePostId = Number(
+      sqlite
+        .prepare(
+          "INSERT INTO entries (author_id, slug, type, status, listed, pinned, published_at, created_at, updated_at) VALUES (1, 'only-zh', 'post', 'published', 1, 0, ?, ?, ?)",
+        )
+        .run(now, now, now).lastInsertRowid,
+    );
+    sqlite
+      .prepare(
+        "INSERT INTO entry_translations (entry_id, locale, title, summary, content_md, sort_order, updated_at) VALUES (?, 'zh-CN', '仅中文', 'S', 'C', 0, ?)",
+      )
+      .run(singlePostId, now);
+
+    const dualPostId = Number(
+      sqlite
+        .prepare(
+          "INSERT INTO entries (author_id, slug, type, status, listed, pinned, published_at, created_at, updated_at) VALUES (1, 'both-locales', 'post', 'published', 1, 0, ?, ?, ?)",
+        )
+        .run(now, now, now).lastInsertRowid,
+    );
+    sqlite
+      .prepare(
+        "INSERT INTO entry_translations (entry_id, locale, title, summary, content_md, sort_order, updated_at) VALUES (?, 'zh-CN', '双语中文', 'S', 'C', 0, ?)",
+      )
+      .run(dualPostId, now);
+    sqlite
+      .prepare(
+        "INSERT INTO entry_translations (entry_id, locale, title, summary, content_md, sort_order, updated_at) VALUES (?, 'en', 'Dual EN', 'S', 'C', 1, ?)",
+      )
+      .run(dualPostId, now);
+
+    const meta = createPublicMetaApp({
+      extraRoutes: [registerSitemapRoute],
+    });
+
+    const smRes = await meta.fetch(new Request("https://rin.example/sitemap.xml"), env);
+    expect(smRes.status).toBe(200);
+    const smXml = await smRes.text();
+    expect(
+      smXml.startsWith(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<?xml-stylesheet type="text/xsl" href="/sitemap.xsl"?>',
+      ),
+    ).toBe(true);
+
+    const extractBlock = (loc: string) => {
+      const m = smXml.match(
+        new RegExp(
+          `<url>\\s*<loc>${loc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}</loc>[\\s\\S]*?</url>`,
+        ),
+      );
+      return m?.[0] ?? "";
+    };
+
+    const singleBlock = extractBlock("https://rin.example/post/only-zh");
+    expect(singleBlock).toContain("<loc>https://rin.example/post/only-zh</loc>");
+    expect(singleBlock).not.toContain("<xhtml:link");
+
+    const dualZhBlock = extractBlock("https://rin.example/post/both-locales");
+    expect(dualZhBlock).toContain('hreflang="zh-CN"');
+    expect(dualZhBlock).toContain('hreflang="en"');
+
+    // /sitemap.xsl returns 200 in 0 D1 RTTs with XSLT Content-Type and 24h Cache-Control
+    spy.reset();
+    const xslRes = await meta.fetch(new Request("https://rin.example/sitemap.xsl"), env);
+    expect(xslRes.status).toBe(200);
+    expect(spy.queries.length).toBe(0);
+    expect(spy.getBatchCount()).toBe(0);
+    expect(xslRes.headers.get("Content-Type")).toBe("application/xslt+xml; charset=utf-8");
+    expect(xslRes.headers.get("Cache-Control")).toBe("public, max-age=86400");
+    const xslBody = await xslRes.text();
+    expect(xslBody).toContain("<xsl:stylesheet");
+    expect(xslBody).toContain("sitemap:urlset/sitemap:url");
+    expect(xslBody.toLowerCase()).not.toContain("<script");
+    expect(xslBody.toLowerCase()).not.toContain("border-left");
+    expect(xslBody.toLowerCase()).not.toContain("border-inline-start");
+
+    // Single-locale site omits hreflang even on home
+    sqlite
+      .prepare("UPDATE site_settings SET value_json = ? WHERE key = 'i18n.config'")
+      .run(JSON.stringify({ defaultLocale: "zh-CN", enabledLocales: ["zh-CN"] }));
+    const singleSiteRes = await meta.fetch(new Request("https://rin.example/sitemap.xml"), env);
+    expect(singleSiteRes.status).toBe(200);
+    const singleSiteXml = await singleSiteRes.text();
+    expect(singleSiteXml).not.toContain("<xhtml:link");
   });
 
   test("PUT /v1/admin/entries/:id skips unchanged translation UPSERT and unchanged entry_tags DELETE/INSERT", async () => {
@@ -564,5 +768,30 @@ describe("entries data integrity and incremental skip regressions", () => {
     expect(batchedSql.some((s) => s.includes("INSERT INTO entry_translations"))).toBe(false);
     expect(batchedSql.some((s) => s.includes("DELETE FROM entry_tags"))).toBe(false);
     expect(batchedSql.some((s) => s.includes("DELETE FROM entries_fts"))).toBe(false);
+
+    // Body-only edit uses UPDATE entry_translations (not INSERT), omits unchanged columns, and defers mirror
+    batchedSql.length = 0;
+    const bodyOnlyRes = await req(`/v1/admin/entries/${id}`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({
+        slug: "skip-unchanged",
+        type: "post",
+        status: "published",
+        tagSlugs: ["workers", "cloudflare"],
+        translations: [
+          { locale: "en", title: "Hello", summary: "Sum", contentMd: "# Hello Updated" },
+        ],
+      }),
+    });
+    expect(bodyOnlyRes.status).toBe(200);
+    expect(bodyOnlyRes.headers.get("X-Rin-Task-Defer-Mirror")).toBe("1");
+    expect(batchedSql.some((s) => s.includes("INSERT INTO entry_translations"))).toBe(false);
+    expect(batchedSql.some((s) => s.includes("UPDATE entry_translations"))).toBe(true);
+    const entryUpdateSql = batchedSql.find((s) => s.startsWith("UPDATE entries SET")) ?? "";
+    expect(entryUpdateSql).not.toContain("slug =");
+    expect(entryUpdateSql).not.toContain("status =");
+    expect(entryUpdateSql).not.toContain("type =");
+    expect(entryUpdateSql).not.toContain("listed =");
   });
 });

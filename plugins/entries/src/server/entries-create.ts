@@ -1,3 +1,4 @@
+import { syncEntryEmbeds } from "@openrin/blog-core";
 import { UpsertEntrySchema } from "@openrin/blog-core/contracts";
 import type { InferOutput, RinD1Database } from "@openrin/contracts";
 import type { Router } from "@openrin/contracts/router";
@@ -8,12 +9,12 @@ import {
 } from "@openrin/core";
 import type { PluginRuntimeContext } from "@openrin/plugin-kernel/server";
 import type { ServerEnv } from "@openrin/server";
-import { resourceCacheScope, setCacheScope } from "@openrin/server/cache-scope";
 import { AppError, validateJson } from "@openrin/server/errors";
-import { enqueueTaskBatch, requireTaskQueue } from "@openrin/server/task-queue";
+import { requireTaskQueue } from "@openrin/server/task-queue";
 import {
   DEFAULT_FEATURES_JSON,
   emitAfterPublish,
+  enqueueEntryCompileBatch,
   isUniqueSlugError,
   resolveEntryRefLabel,
   runWithPinnedAtFallback,
@@ -221,8 +222,16 @@ export function registerEntryCreateRoute(
         return { type: task.type, data: task.data };
       }),
     );
+    await syncEntryEmbeds(
+      db,
+      createdId,
+      input.translations.map((tr) => tr.contentMd),
+    );
     if (compileTasks.length > 0) {
-      await enqueueTaskBatch(c.env, compileTasks);
+      await enqueueEntryCompileBatch(c.env, c.get("rawDb"), compileTasks, {
+        entryId: createdId,
+        userId: user.id,
+      });
     }
 
     if (host) {
@@ -243,15 +252,6 @@ export function registerEntryCreateRoute(
       }
     }
 
-    const deferStaticSync =
-      compileTasks.length > 0 &&
-      createdStatus === "published" &&
-      Boolean(c.env.SITE_ORIGIN?.trim());
-    setCacheScope(
-      c,
-      createdStatus === "published" ? resourceCacheScope("entry", createdId) : "none",
-      { deferStaticSync },
-    );
     return c.json(
       {
         id: createdId,

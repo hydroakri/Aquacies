@@ -11,13 +11,16 @@ import {
 } from "@openrin/blog-core/contracts";
 import type { InferOutput } from "@openrin/contracts";
 import { Router } from "@openrin/contracts/router";
-import { parseCacheEpochFromBatchResult, prepareCacheEpochBumpStatement } from "@openrin/core";
+import {
+  isMissingTableError,
+  parseCacheEpochFromBatchResult,
+  prepareCacheEpochBumpStatement,
+} from "@openrin/core";
 import { chunkArray, prepDelete, prepInsert, prepUpdate, type TableRow } from "@openrin/db";
 import type { PluginRuntimeContext } from "@openrin/plugin-kernel/server";
 import type { ServerEnv } from "@openrin/server";
 import { requirePermission } from "@openrin/server/auth";
 import { resolveTaskQueue } from "@openrin/server/bindings";
-import { cacheScopeMiddleware, setCacheScope } from "@openrin/server/cache-scope";
 import { AppError, validateJson } from "@openrin/server/errors";
 import { enqueueTaskBatch } from "@openrin/server/task-queue";
 import { parseIdParam, parseOptionalPagination } from "@openrin/server/utils";
@@ -53,8 +56,6 @@ function normalizeOptionalRssUrl(raw: string | null | undefined): string | null 
 export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
   const app = new Router<ServerEnv>();
   app.use("*", requirePermission("friends:manage"));
-  app.use("*", cacheScopeMiddleware("friends"));
-
   const syncAvatarRefs = (
     c: { get: (k: "rawDb") => D1Database },
     id: number,
@@ -106,6 +107,7 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
     const nowIso = new Date().toISOString();
     const rankKey = await resolveNextAppendRankKey(db);
 
+    const isApproved = input.status === "approved";
     const checkMediaRef = !isLocalAvatarCandidate(avatarUrl);
     const insertStmts: D1PreparedStatement[] = [
       prepInsert(
@@ -126,23 +128,30 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
         },
         { returning: true },
       ),
-      prepareCacheEpochBumpStatement(db, nowIso),
+      ...(isApproved ? [prepareCacheEpochBumpStatement(db, nowIso)] : []),
     ];
-    if (checkMediaRef) {
-      insertStmts.push(
-        db.prepare("SELECT 1 AS hit FROM media_assets WHERE url = ? LIMIT 1").bind(avatarUrl),
-      );
-    }
     const results = await db.batch(insertStmts);
 
     const row = results[0]?.results?.[0] as TableRow<"friends">;
-    const hasMatchedAsset = checkMediaRef ? Boolean(results[2]?.results?.[0]) : true;
+    let hasMatchedAsset = !checkMediaRef;
+    if (checkMediaRef) {
+      try {
+        const mediaRow = await db
+          .prepare("SELECT 1 AS hit FROM media_assets WHERE url = ? LIMIT 1")
+          .bind(avatarUrl)
+          .first<{ hit?: number }>();
+        hasMatchedAsset = Boolean(mediaRow?.hit);
+      } catch (err) {
+        if (!isMissingTableError(err)) throw err;
+        hasMatchedAsset = false;
+      }
+    }
     if (hasMatchedAsset) {
       await syncAvatarRefs(c, row.id, row.name, row.avatar_url);
     }
-    const cacheEpoch = parseCacheEpochFromBatchResult(
-      results[1] as D1Result<{ value_json?: string }>,
-    );
+    const cacheEpoch = isApproved
+      ? parseCacheEpochFromBatchResult(results[1] as D1Result<{ value_json?: string }>)
+      : 0;
     return c.json({ friend: toFriendDto(row), cacheEpoch }, 201);
   });
 
@@ -157,7 +166,6 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
   app.post("/reorder", validateJson(ReorderFriendSchema, "friends.invalidPayload"), async (c) => {
     const input = c.req.valid<InferOutput<typeof ReorderFriendSchema>>("json");
     const result = await reorderFriend(c.get("db"), input);
-    setCacheScope(c, "friends");
     return c.json(result);
   });
 
@@ -165,9 +173,27 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
     const rawDb = c.get("rawDb");
     const input = c.req.valid<InferOutput<typeof BatchFriendsSchema>>("json");
     const uniqueIds = [...new Set(input.ids)];
+    if (uniqueIds.length === 0) {
+      return c.json({
+        ok: true,
+        action: input.action,
+        affectedCount: 0,
+        affectedIds: [],
+        cacheEpoch: 0,
+      } satisfies BatchFriendsResponse);
+    }
     const chunks = chunkArray(uniqueIds, 80);
     const nowIso = new Date().toISOString();
-    const epochStmt = prepareCacheEpochBumpStatement(rawDb, nowIso);
+    const preApprovedStmts =
+      input.action === "approve"
+        ? []
+        : chunks.map((chunk) =>
+            rawDb
+              .prepare(
+                `SELECT id FROM friends WHERE id IN (${chunk.map(() => "?").join(", ")}) AND status = 'approved'`,
+              )
+              .bind(...chunk),
+          );
 
     const stmts = chunks.map((chunk) => {
       const placeholders = chunk.map(() => "?").join(", ");
@@ -184,19 +210,36 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
         .bind(status, nowIso, ...chunk, status);
     });
 
-    const batchResults = await rawDb.batch([...stmts, epochStmt]);
+    const batchResults = await rawDb.batch([...preApprovedStmts, ...stmts]);
+    const preApprovedIds = new Set<number>();
+    for (let i = 0; i < preApprovedStmts.length; i++) {
+      for (const row of (batchResults[i]?.results ?? []) as Array<{ id?: number }>) {
+        if (typeof row.id === "number") preApprovedIds.add(row.id);
+      }
+    }
     const affectedIds: number[] = [];
     for (let i = 0; i < stmts.length; i++) {
-      for (const row of (batchResults[i]?.results ?? []) as Array<{ id?: number }>) {
+      for (const row of (batchResults[preApprovedStmts.length + i]?.results ?? []) as Array<{
+        id?: number;
+      }>) {
         if (typeof row.id === "number") affectedIds.push(row.id);
       }
     }
     if (input.action === "delete" && affectedIds.length > 0) {
       await deleteFriendMediaRefsBatch(rawDb, affectedIds);
     }
-    const cacheEpoch = parseCacheEpochFromBatchResult(
-      batchResults[batchResults.length - 1] as D1Result<{ value_json?: string }> | undefined,
-    );
+    const hasApprovedChange =
+      input.action === "approve"
+        ? affectedIds.length > 0
+        : affectedIds.some((id) => preApprovedIds.has(id));
+    let cacheEpoch = 0;
+    if (hasApprovedChange) {
+      const epochRes = (await prepareCacheEpochBumpStatement(rawDb, nowIso).run()) as D1Result<{
+        value_json?: string;
+      }>;
+      cacheEpoch = parseCacheEpochFromBatchResult(epochRes);
+    } else {
+    }
 
     return c.json({
       ok: true,
@@ -221,7 +264,6 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
           data: { ids: chunk, selfOrigin, uploaderId },
         }));
         await enqueueTaskBatch(c.env, tasks);
-        setCacheScope(c, "none");
         return c.json(
           {
             ok: true,
@@ -238,8 +280,7 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
       }
 
       const result = await localizeFriendAvatars(c, uniqueIds, { emit });
-      if (result.localizedCount === 0) {
-        setCacheScope(c, "none");
+      if (result.localizedCount === 0 || result.cacheEpoch === 0) {
       }
       return c.json(result);
     },
@@ -262,11 +303,13 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
         { ids: input.ids, force: input.force, allowQueue: true, emit },
       );
       if (result.mode === "queue") {
-        setCacheScope(c, "none");
         return c.json(result, 202);
       }
-      if (result.mode === "browser" || (result.compressedCount ?? 0) === 0) {
-        setCacheScope(c, "none");
+      if (
+        result.mode === "browser" ||
+        (result.compressedCount ?? 0) === 0 ||
+        result.cacheEpoch === 0
+      ) {
       }
       return c.json(result);
     },
@@ -276,9 +319,18 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
     const id = parseIdParam(c, "id", "friends.invalidId");
     const db = c.get("db");
     const input = c.req.valid<InferOutput<typeof UpdateFriendSchema>>("json");
+    const existing = await db
+      .prepare("SELECT status FROM friends WHERE id = ? LIMIT 1")
+      .bind(id)
+      .first<{ status: FriendStatus }>();
+    if (!existing) {
+      throw new AppError("NOT_FOUND", 404, "friends.notFound");
+    }
+    const affectsPublic =
+      existing.status === "approved" || (input.status ?? existing.status) === "approved";
     const nowIso = new Date().toISOString();
 
-    const results = await db.batch([
+    const stmts: D1PreparedStatement[] = [
       prepUpdate(
         db,
         "friends",
@@ -296,8 +348,9 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
         { id },
         { returning: true },
       ),
-      prepareCacheEpochBumpStatement(db, nowIso),
-    ]);
+      ...(affectsPublic ? [prepareCacheEpochBumpStatement(db, nowIso)] : []),
+    ];
+    const results = await db.batch(stmts);
     const updated = (results[0]?.results?.[0] ?? null) as TableRow<"friends"> | null;
     if (!updated) {
       throw new AppError("NOT_FOUND", 404, "friends.notFound");
@@ -305,9 +358,9 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
     if (input.avatarUrl !== undefined || input.name !== undefined) {
       await syncAvatarRefs(c, updated.id, updated.name, updated.avatar_url);
     }
-    const cacheEpoch = parseCacheEpochFromBatchResult(
-      results[1] as D1Result<{ value_json?: string }>,
-    );
+    const cacheEpoch = affectsPublic
+      ? parseCacheEpochFromBatchResult(results[1] as D1Result<{ value_json?: string }>)
+      : 0;
     return c.json({ friend: toFriendDto(updated), cacheEpoch });
   });
 
@@ -315,19 +368,21 @@ export function createAdminFriendsRoutes(emit?: PluginRuntimeContext["emit"]) {
     const id = parseIdParam(c, "id", "friends.invalidId");
     const db = c.get("db");
     const nowIso = new Date().toISOString();
-    const results = await db.batch([
-      prepDelete(db, "friends", { id }, { returning: true }),
-      prepareCacheEpochBumpStatement(db, nowIso),
-    ]);
-    const deleted = results[0]?.results?.[0];
+    const deleted = (
+      await prepDelete(db, "friends", { id }, { returning: true }).all<TableRow<"friends">>()
+    ).results?.[0];
     if (!deleted) {
       throw new AppError("NOT_FOUND", 404, "friends.notFound");
     }
+    let cacheEpoch = 0;
+    if (deleted.status === "approved") {
+      const epochRes = (await prepareCacheEpochBumpStatement(db, nowIso).run()) as D1Result<{
+        value_json?: string;
+      }>;
+      cacheEpoch = parseCacheEpochFromBatchResult(epochRes);
+    } else {
+    }
     await deleteFriendMediaRefsBatch(c.get("rawDb"), [id]);
-
-    const cacheEpoch = parseCacheEpochFromBatchResult(
-      results[1] as D1Result<{ value_json?: string }>,
-    );
     return c.json({ ok: true, cacheEpoch });
   });
 

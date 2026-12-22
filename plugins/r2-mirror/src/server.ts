@@ -1,5 +1,7 @@
 import "@openrin/blog-core/events";
 import {
+  type BackgroundJobDTO,
+  type CacheNoticeDTO,
   DEFAULT_R2_CACHE_CONFIG,
   normalizeR2CacheConfig,
   type R2CacheConfig,
@@ -11,9 +13,14 @@ import { invalidateMetaSettingCaches } from "@openrin/server/meta";
 import { createJsonSettingsSection } from "@openrin/server/settings";
 import type { MirrorSyncHandler } from "./server/types.ts";
 
+// Note: r2-mirror's plugin manifest declares `affectsPublicSite: false` because it is an
+// optional infra/mirror module (disabling it falls back to live SSR). Changing its cache header
+// settings below directly alters public Cache-Control responses, so this section sets true.
 export const r2CacheSettingsSection = createJsonSettingsSection<R2CacheConfig>({
   id: "r2Cache",
   key: SETTING_KEYS.R2_CACHE_CONFIG,
+  cacheScope: "full",
+  affectsPublicSite: true,
   defaults: DEFAULT_R2_CACHE_CONFIG,
   toAdmin(stored) {
     return { ...normalizeR2CacheConfig(stored) };
@@ -53,6 +60,36 @@ export const r2MirrorServerPlugin = defineServerPlugin({
       ...(sections as AdminSettingsSection[]),
       r2CacheSettingsSection,
     ]);
+    ctx.on("admin:cache-notices", async (rawPayload) => {
+      const payload = rawPayload as unknown as {
+        db: D1Database;
+        env: RinEnv;
+        origin: string;
+        activeJobs?: readonly BackgroundJobDTO[];
+        notices: CacheNoticeDTO[];
+      };
+      const { collectMirrorCacheNotices } = await import("./server/cache-notices.ts");
+      await collectMirrorCacheNotices({
+        db: payload.db,
+        env: payload.env,
+        origin: payload.origin,
+        activeJobs: payload.activeJobs,
+        notices: payload.notices,
+      });
+    });
+    ctx.on("tasks:run-now", async (rawPayload) => {
+      const payload = rawPayload as unknown as {
+        env: RinEnv;
+        job: BackgroundJobDTO;
+        origin: string;
+      };
+      const { handleMirrorRunNow } = await import("./server/cache-notices.ts");
+      return handleMirrorRunNow({
+        env: payload.env,
+        job: payload.job,
+        origin: payload.origin,
+      });
+    });
   },
 });
 

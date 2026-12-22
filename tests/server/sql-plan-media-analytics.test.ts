@@ -12,7 +12,9 @@ import {
   recordAnalyticsEvent,
   TIER,
 } from "../../plugins/analytics-insights/src/core/index.ts";
+import { ANALYTICS_INSIGHTS_MIGRATIONS } from "../../plugins/analytics-insights/src/migrations.ts";
 import { queryAnalyticsTimeseries } from "../../plugins/analytics-insights/src/server/query.ts";
+import { registerEntriesMediaHooks } from "../../plugins/entries/src/server/media-hooks.ts";
 import { runMediaRefsBackfillChunk } from "../../plugins/media/src/lib/media-usage-backfill.ts";
 import { MEDIA_MIGRATIONS } from "../../plugins/media/src/migrations.ts";
 import { fetchMediaMetadataForUrls } from "../../plugins/media/src/server/fast-reader.ts";
@@ -33,6 +35,7 @@ const ROOT_MIGRATIONS = [
   "0011_entry_password.sql",
   "0012_entry_pinned_at.sql",
   "0014_media_analytics_perf_indexes.sql",
+  "0016_analytics_compact_storage.sql",
 ];
 
 function explainDetails(sqlite: Database, sql: string, params: unknown[] = []): string[] {
@@ -125,19 +128,38 @@ describe("media, analytics, analytics-insights, and r2-mirror SQL plans", () => 
     expect(avatarPlan).toContain("COVERING INDEX users_avatar_url_idx");
   });
 
-  test("entry_stats_pv_idx covers SUM(pv) and avoids temp B-tree for top entries", () => {
+  test("entry_stats_pv_idx and analytics_events_ts_idx are dropped for 1x hot-path D1 write multiplier", () => {
     const sqlite = setupFullSchema();
+    const entryStatsIndexes = sqlite.prepare("PRAGMA index_list(entry_stats)").all() as Array<{
+      name: string;
+    }>;
+    expect(entryStatsIndexes).toHaveLength(0);
+
+    const insightsDb = new Database(":memory:");
+    try {
+      for (const mig of ANALYTICS_INSIGHTS_MIGRATIONS) {
+        execMigrationIgnoreDuplicateCols(insightsDb, mig.sql);
+      }
+      const eventIndexes = insightsDb
+        .prepare("PRAGMA index_list(analytics_events)")
+        .all() as Array<{
+        name: string;
+      }>;
+      expect(eventIndexes).toHaveLength(0);
+    } finally {
+      insightsDb.close();
+    }
+
     const sumPlan = explainDetails(sqlite, "SELECT COALESCE(SUM(pv), 0) FROM entry_stats").join(
       "\n",
     );
-    expect(sumPlan).toContain("COVERING INDEX entry_stats_pv_idx");
+    expect(sumPlan).not.toContain("entry_stats_pv_idx");
 
     const topPlan = explainDetails(
       sqlite,
       "SELECT s.entry_id, s.pv FROM entry_stats s ORDER BY s.pv DESC LIMIT 10",
     ).join("\n");
-    expect(topPlan).toContain("entry_stats_pv_idx");
-    expect(topPlan).not.toContain("TEMP B-TREE");
+    expect(topPlan).not.toContain("entry_stats_pv_idx");
   });
 
   test("analytics_buckets compactor uses tier/dimension/bucket_ts prefix seeks", () => {
@@ -213,14 +235,14 @@ describe("media, analytics, analytics-insights, and r2-mirror SQL plans", () => 
       nowSec: nowSec - 600,
     });
     const compactRes = await compactAnalyticsBuckets(d1, { nowSec });
-    expect(compactRes.storage.totalRows).toBe(4);
-    expect(compactRes.storage.tiers.fine5m).toBe(4);
+    expect(compactRes.storage.totalRows).toBe(1);
+    expect(compactRes.storage.tiers.fine5m).toBe(1);
 
     const stateRow = sqlite
       .prepare("SELECT value_json FROM site_settings WHERE key = ?")
       .get(BLOG_SETTING_KEYS.ANALYTICS_INSIGHTS_STATE) as { value_json: string } | null;
     const parsedState = parseCompactionStateJson(stateRow?.value_json);
-    expect(parsedState.tierCounts).toEqual({ fine5m: 4, hourly1h: 0, daily1d: 0 });
+    expect(parsedState.tierCounts).toEqual({ fine5m: 1, hourly1h: 0, daily1d: 0 });
 
     const seenSql: string[] = [];
     const wrappedD1 = {
@@ -238,8 +260,19 @@ describe("media, analytics, analytics-insights, and r2-mirror SQL plans", () => 
       groupBy: "page",
       nowSec,
     });
-    expect(ts.storage.totalRows).toBe(4);
+    expect(ts.storage.totalRows).toBe(1);
     expect(seenSql.some((s) => /GROUP BY tier/i.test(s))).toBe(false);
+  });
+
+  test("analytics_rollups WITHOUT ROWID uses PK range scan with no temp B-tree", () => {
+    const sqlite = setupFullSchema();
+    const plan = explainDetails(
+      sqlite,
+      "SELECT bucket_ts, visits, comments FROM analytics_rollups WHERE tier IN (0, 1, 2) AND bucket_ts >= ? AND bucket_ts < ?",
+      [1_700_000_000, 1_700_086_400],
+    ).join("\n");
+    expect(plan).toMatch(/PRIMARY KEY|analytics_rollups/);
+    expect(plan).not.toContain("TEMP B-TREE");
   });
 
   test("backfill chunk supports keyset afterId pagination", async () => {
@@ -274,12 +307,20 @@ describe("media, analytics, analytics-insights, and r2-mirror SQL plans", () => 
       },
     } as unknown as RinEnv;
 
-    const chunk1 = await runMediaRefsBackfillChunk(d1, env, 0, 2, "entries", 0);
+    const testEmitter = {
+      async serial(name: string, payload: unknown) {
+        if (name === "media:collect-live-refs") {
+          registerEntriesMediaHooks(payload as never);
+        }
+      },
+    } as never;
+
+    const chunk1 = await runMediaRefsBackfillChunk(d1, env, 0, 2, "entries", 0, testEmitter);
     expect(chunk1.done).toBe(false);
     expect(chunk1.processedEntries).toBe(2);
     expect((queued[0] as { data?: { afterId?: number } }).data?.afterId).toBe(2);
 
-    const chunk2 = await runMediaRefsBackfillChunk(d1, env, 0, 2, "entries", 2);
+    const chunk2 = await runMediaRefsBackfillChunk(d1, env, 0, 2, "entries", 2, testEmitter);
     expect(chunk2.done).toBe(true);
     expect(chunk2.processedEntries).toBe(1);
 

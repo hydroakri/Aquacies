@@ -22,10 +22,10 @@ import {
   type TableRow,
 } from "@openrin/db";
 import { normalizeLocaleTag } from "@openrin/i18n/routing";
+import type { MarkdownPluginHooks } from "@openrin/markdown/edge";
 import type { PluginRuntimeContext } from "@openrin/plugin-kernel/server";
 import type { ServerEnv } from "@openrin/server";
 import { requireAuth } from "@openrin/server/auth";
-import { cacheScopeMiddleware } from "@openrin/server/cache-scope";
 import { AppError, validateJson } from "@openrin/server/errors";
 import { parseIdParam, parsePagination } from "@openrin/server/utils";
 import { fetchMomentsPageFast } from "./fast-reader.ts";
@@ -68,10 +68,11 @@ function areMomentTranslationsUnchanged(
   return true;
 }
 
-export function createMomentsRoutes(emit?: PluginRuntimeContext["emit"]) {
+export function createMomentsRoutes(
+  emit?: PluginRuntimeContext["emit"],
+  getMarkdownHooks?: () => MarkdownPluginHooks | undefined,
+) {
   const app = new Router<ServerEnv>();
-  app.use("*", cacheScopeMiddleware("moments"));
-
   app.get("/", async (c) => {
     const { limit, offset } = parsePagination(c, { defaultLimit: 20, maxLimit: 50 });
     const locale = (normalizeLocaleTag(c.req.query("locale")) ?? undefined) as
@@ -82,6 +83,7 @@ export function createMomentsRoutes(emit?: PluginRuntimeContext["emit"]) {
       offset,
       includeSite: false,
     });
+    c.header("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=300");
     return c.json(localizeMoments(locale));
   });
 
@@ -133,9 +135,14 @@ export function createMomentsRoutes(emit?: PluginRuntimeContext["emit"]) {
 
       const db = c.get("db");
       const input = c.req.valid<InferOutput<typeof UpsertMomentSchema>>("json");
-      const renderedHtml = await compileMomentHtml(input.contentMd, input.renderedHtml);
+      const markdownHooks = getMarkdownHooks?.();
+      const renderedHtml = await compileMomentHtml(
+        input.contentMd,
+        input.renderedHtml,
+        markdownHooks,
+      );
       const safeMedia = sanitizeMediaUrls(input.media);
-      const safeTranslations = await sanitizeMomentTranslations(input.translations);
+      const safeTranslations = await sanitizeMomentTranslations(input.translations, markdownHooks);
       const nowIso = new Date().toISOString();
 
       const batchResults = await db.batch([
@@ -202,9 +209,17 @@ export function createMomentsRoutes(emit?: PluginRuntimeContext["emit"]) {
       const rawDb = c.get("rawDb");
       const input = c.req.valid<InferOutput<typeof BatchMomentsSchema>>("json");
       const uniqueIds = [...new Set(input.ids)];
+      if (uniqueIds.length === 0) {
+        return c.json({
+          ok: true,
+          action: input.action,
+          affectedCount: 0,
+          affectedIds: [],
+          cacheEpoch: 0,
+        } satisfies BatchMomentsResponse);
+      }
       const chunks = chunkArray(uniqueIds, 80);
       const nowIso = new Date().toISOString();
-      const epochStmt = prepareCacheEpochBumpStatement(rawDb, nowIso);
       const ownerClause = isAny ? "" : " AND author_id = ?";
 
       const deleteStmts = chunks.map((chunk) => {
@@ -215,14 +230,19 @@ export function createMomentsRoutes(emit?: PluginRuntimeContext["emit"]) {
           .bind(...args);
       });
 
-      const batchResults = await rawDb.batch([...deleteStmts, epochStmt]);
+      const batchResults = await rawDb.batch(deleteStmts);
       const affectedIds: number[] = [];
       for (let i = 0; i < deleteStmts.length; i++) {
         for (const row of (batchResults[i]?.results ?? []) as Array<{ id?: number }>) {
           if (typeof row.id === "number") affectedIds.push(row.id);
         }
       }
+      let cacheEpoch = 0;
       if (affectedIds.length > 0) {
+        const epochRes = (await prepareCacheEpochBumpStatement(rawDb, nowIso).run()) as D1Result<{
+          value_json?: string;
+        }>;
+        cacheEpoch = parseCacheEpochFromBatchResult(epochRes);
         try {
           await batchStatements(
             rawDb,
@@ -239,10 +259,8 @@ export function createMomentsRoutes(emit?: PluginRuntimeContext["emit"]) {
           const msg = err instanceof Error ? err.message : String(err);
           if (!msg.includes("no such table")) throw err;
         }
+      } else {
       }
-      const cacheEpoch = parseCacheEpochFromBatchResult(
-        batchResults[batchResults.length - 1] as D1Result<{ value_json?: string }> | undefined,
-      );
 
       return c.json({
         ok: true,
@@ -284,10 +302,11 @@ export function createMomentsRoutes(emit?: PluginRuntimeContext["emit"]) {
       }
 
       const input = c.req.valid<InferOutput<typeof UpsertMomentSchema>>("json");
+      const markdownHooks = getMarkdownHooks?.();
       const renderedHtml =
         input.contentMd === existing.content_md && input.renderedHtml === undefined
           ? existing.rendered_html
-          : await compileMomentHtml(input.contentMd, input.renderedHtml);
+          : await compileMomentHtml(input.contentMd, input.renderedHtml, markdownHooks);
       const safeMedia = sanitizeMediaUrls(input.media);
       const nextMediaJson = JSON.stringify(safeMedia);
       const translationsUnchanged = areMomentTranslationsUnchanged(
@@ -296,7 +315,15 @@ export function createMomentsRoutes(emit?: PluginRuntimeContext["emit"]) {
       );
       const nextTranslationsJson = translationsUnchanged
         ? (existing.translations_json ?? "{}")
-        : JSON.stringify(await sanitizeMomentTranslations(input.translations));
+        : JSON.stringify(await sanitizeMomentTranslations(input.translations, markdownHooks));
+      if (
+        input.contentMd === existing.content_md &&
+        renderedHtml === existing.rendered_html &&
+        nextMediaJson === existing.media_json &&
+        translationsUnchanged
+      ) {
+        return c.json({ ok: true, cacheEpoch: 0 });
+      }
       const nowIso = new Date().toISOString();
 
       const batchResults = await db.batch([
@@ -355,15 +382,16 @@ export function createMomentsRoutes(emit?: PluginRuntimeContext["emit"]) {
       assertMomentManagePermission(user.role, existing.author_id === user.id);
     }
 
-    const batchResults = await db.batch([
-      prepDelete(db, "moments", { id }, { returning: true }),
-      prepareCacheEpochBumpStatement(db),
-    ]);
-    const deleted = batchResults[0]?.results?.[0] as TableRow<"moments"> | undefined;
+    const deleted = (
+      await prepDelete(db, "moments", { id }, { returning: true }).all<TableRow<"moments">>()
+    ).results?.[0];
     if (!deleted) {
       throw new AppError("NOT_FOUND", 404, "moments.notFound");
     }
-    const cacheEpoch = parseCacheEpochFromBatchResult(batchResults[1]);
+    const epochRes = (await prepareCacheEpochBumpStatement(db).run()) as D1Result<{
+      value_json?: string;
+    }>;
+    const cacheEpoch = parseCacheEpochFromBatchResult(epochRes);
     if (hasMediaRefCandidate([deleted.content_md, deleted.media_json, deleted.translations_json])) {
       await emit?.parallel(
         "media:sync-references" as never,

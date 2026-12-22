@@ -21,6 +21,7 @@ export const mediaAdmin = {
     refEntry: "文章 · {{label}}",
     refMoment: "動態 · {{label}}",
     refFriend: "友鏈 · {{label}}",
+    refComment: "評論 · {{label}}",
     refUserAvatar: "頭像 · {{label}}",
     refSiteAvatar: "站點頭像",
     refSiteFavicon: "站點圖示",
@@ -79,6 +80,21 @@ export const mediaAdmin = {
     blurhashFailed: "未能產生 {{count}} 張圖片的 BlurHash（可能因跨網域限制或解碼失敗）",
     blurhashNone: "所有可處理圖片均已擁有 BlurHash，無需補全。",
     blurhashClose: "關閉",
+    taskCompress: "壓縮媒體圖片",
+    taskBackfillRefs: "回填媒體引用索引",
+    taskBackfillRefsReason:
+      "首次建立媒體引用索引（存取媒體庫且媒體數 > 20 時自動觸發一次，完成後不再重複執行）",
+    taskBackfillRefsRunning:
+      "正在掃描站點設定、友鏈、動態、評論與文章中的媒體連結以建立引用計數索引（已掃描 {{scanned}} 筆紀錄，建立 {{refs}} 筆引用）",
+    taskBackfillRefsDone:
+      "已掃描 {{scanned}} 筆紀錄並建立 {{refs}} 筆媒體引用索引，用於媒體庫「引用計數」與「未使用清理」",
+    backfillStageLight: "站點設定與友鏈",
+    backfillStageEntries: "文章與頁面",
+    backfillStageMoments: "動態",
+    backfillStageComments: "評論",
+    backfillStageDone: "索引完成",
+    taskRewriteUrls: "重寫媒體連結位址",
+    taskBatchDelete: "批次刪除媒體資源",
   },
   adminSettings: {
     rewriteMediaUrls: "同步歷史媒體連結",
