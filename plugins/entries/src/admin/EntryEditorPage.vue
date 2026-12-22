@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { useTopbarPublicLink } from "@openrin/admin-runtime";
+import { mutateJson, useTopbarPublicLink } from "@openrin/admin-runtime";
 import { AdminSkeleton, PluginSlot } from "@openrin/admin-ui";
-import { AiTranslateDialog, MarkdownEditor } from "@openrin/blog-admin";
+import { AiTranslateDialog, type EmbedPreviewFetcher, MarkdownEditor } from "@openrin/blog-admin";
 import { LOCALE_LABELS } from "@openrin/contracts";
 import { RinButton, RinColumn, RinDropdownMenu, RinInput, RinRow } from "@openrin/ui";
 import { Languages, Save, SlidersHorizontal } from "lucide-vue-next";
@@ -12,6 +12,9 @@ import { mediaImagePicker } from "./media-service.ts";
 import { useEntryEditor } from "./use-entry-editor.ts";
 
 const EntrySettingsDialog = defineAsyncComponent(() => import("./EntrySettingsDialog.vue"));
+
+const fetchEntryEmbedPreviews: EmbedPreviewFetcher = (payload) =>
+  mutateJson("POST", "/api/v1/admin/entries/embeds/preview", payload);
 
 const {
   t,
@@ -125,13 +128,24 @@ useTopbarPublicLink(() =>
               currentContentMd: currentTranslation?.contentMd ?? '',
             }"
           />
-          <RinButton variant="secondary" size="sm" :disabled="saving" @click="handleSave()">
+          <RinButton
+            v-if="status === 'published'"
+            size="sm"
+            :disabled="saving"
+            @click="handleSave()"
+          >
             <Save :size="14" />
             <span>{{ t("common.save") }}</span>
           </RinButton>
-          <RinButton size="sm" :disabled="saving" @click="handleSave('published')">
-            {{ t("adminEditor.publish") }}
-          </RinButton>
+          <template v-else>
+            <RinButton variant="secondary" size="sm" :disabled="saving" @click="handleSave()">
+              <Save :size="14" />
+              <span>{{ status === "draft" ? t("adminEditor.saveDraft") : t("common.save") }}</span>
+            </RinButton>
+            <RinButton size="sm" :disabled="saving" @click="handleSave('published')">
+              {{ t("adminEditor.publish") }}
+            </RinButton>
+          </template>
           <RinDropdownMenu
             v-if="editorMoreMenuItems.length > 0"
             :items="editorMoreMenuItems"
@@ -145,12 +159,17 @@ useTopbarPublicLink(() =>
           id="t-title"
           v-model="currentTranslation.title"
           :placeholder="t('adminEditor.titleLabel', { locale: LOCALE_LABELS[currentTranslation.locale] })"
+          :aria-label="t('adminEditor.titleLabel', { locale: LOCALE_LABELS[currentTranslation.locale] })"
           required
         />
 
         <MarkdownEditor
           :key="currentTranslation.locale"
           :model-value="currentTranslation.contentMd"
+          :entry-slug="slug"
+          :entry-id="entryId"
+          :locale="activeLocale"
+          :embed-preview-fetcher="fetchEntryEmbedPreviews"
           @update:model-value="currentTranslation.contentMd = $event"
         />
       </template>

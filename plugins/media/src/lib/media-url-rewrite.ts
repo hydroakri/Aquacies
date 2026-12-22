@@ -1,10 +1,17 @@
+import type { RinD1Database } from "@openrin/contracts";
 import { prepareCacheEpochBumpStatement, SETTING_KEYS } from "@openrin/core";
+import type { QueueTaskJobHandle } from "@openrin/plugin-kernel/server";
 import type { RinEnv } from "@openrin/server";
 import { invalidateMetaSettingCaches } from "@openrin/server/meta";
 import { DEFAULT_STORAGE_S3, type StoredStorageConfig } from "@openrin/server/settings-store";
 import { normalizeHttpUrl } from "@openrin/server/storage";
 import { enqueueTask } from "@openrin/server/task-queue";
 import { safeJsonParse } from "@openrin/server/utils";
+import {
+  collectMediaRewriteContributors,
+  MEDIA_REWRITE_HELPERS,
+  type MediaEventEmitter,
+} from "./media-hooks.ts";
 import {
   isMediaUrlRewriteJobActive,
   MEDIA_URL_REWRITE_TASK,
@@ -15,13 +22,7 @@ import {
   startMediaUrlRewriteJob,
   writeJobState,
 } from "./media-url-rewrite-job.ts";
-import {
-  runAssetsOrVariantsStage,
-  runCommentsStage,
-  runEntriesStage,
-  runLightStage,
-  runMomentsStage,
-} from "./media-url-rewrite-stages.ts";
+import { runAssetsOrVariantsStage, runLightStage } from "./media-url-rewrite-stages.ts";
 import { normalizeRewriteHosts } from "./media-url-rewrite-utils.ts";
 
 export {
@@ -44,8 +45,11 @@ export async function runMediaUrlRewriteChunk(
   db: D1Database,
   env: RinEnv,
   data: MediaUrlRewriteTaskData,
-  opts?: { isFinalAttempt?: boolean },
+  opts?: { isFinalAttempt?: boolean; emit?: MediaEventEmitter | null; job?: QueueTaskJobHandle },
 ): Promise<{ done: boolean; updatedCount: number }> {
+  if (opts?.job && (await opts.job.isCancelled())) {
+    return { done: true, updatedCount: Number(data.updatedCount ?? 0) || 0 };
+  }
   const stage: MediaUrlRewriteStage = data.stage ?? "assets";
   const offset = Math.max(0, Math.floor(Number(data.offset ?? 0)));
   const useKeyset =
@@ -68,6 +72,7 @@ export async function runMediaUrlRewriteChunk(
   try {
     const oldHosts = [...oldHostsSet];
     const rewriteOpts = { targetHost, oldHosts, siteOrigin };
+    const { chunkContributors } = await collectMediaRewriteContributors(db, opts?.emit);
     let nextStage: MediaUrlRewriteStage | null = null;
     let nextOffset = 0;
     let nextAfterId = 0;
@@ -86,34 +91,36 @@ export async function runMediaUrlRewriteChunk(
       nextOffset = res.hasMore ? (useKeyset ? 0 : offset + 80) : 0;
       nextAfterId = res.hasMore ? (res.lastId ?? afterId ?? 0) : 0;
     } else if (stage === "light") {
-      updatedCount += await runLightStage(db, rewriteOpts);
-      nextStage = "moments";
-    } else if (stage === "moments") {
-      const res = await runMomentsStage(db, offset, rewriteOpts, afterId);
-      updatedCount += res.updated;
-      nextStage = res.hasMore ? "moments" : "comments";
-      nextOffset = res.hasMore ? (useKeyset ? 0 : offset + 25) : 0;
-      nextAfterId = res.hasMore ? (res.lastId ?? afterId ?? 0) : 0;
-    } else if (stage === "comments") {
-      const res = await runCommentsStage(db, offset, rewriteOpts, afterId);
-      updatedCount += res.updated;
-      nextStage = res.hasMore ? "comments" : "entries";
-      nextOffset = res.hasMore ? (useKeyset ? 0 : offset + 40) : 0;
-      nextAfterId = res.hasMore ? (res.lastId ?? afterId ?? 0) : 0;
+      updatedCount += await runLightStage(db, rewriteOpts, opts?.emit);
+      nextStage = chunkContributors[0]?.id ?? null;
     } else {
-      const res = await runEntriesStage(db, offset, rewriteOpts, afterId);
-      updatedCount += res.updated;
-      if (res.hasMore) {
-        nextStage = "entries";
-        nextOffset = useKeyset ? 0 : offset + 15;
-        nextAfterId = res.lastId ?? afterId ?? 0;
+      const currentIdx = chunkContributors.findIndex((c) => c.id === stage);
+      if (currentIdx >= 0) {
+        const current = chunkContributors[currentIdx]!;
+        const nowIso = new Date().toISOString();
+        const res = await current.run({
+          db: db as unknown as RinD1Database,
+          offset,
+          afterId,
+          nowIso,
+          opts: rewriteOpts,
+          helpers: MEDIA_REWRITE_HELPERS,
+        });
+        updatedCount += res.updated;
+        if (res.hasMore) {
+          nextStage = current.id;
+          nextOffset = res.nextOffset;
+          nextAfterId = res.lastId ?? afterId ?? 0;
+        } else {
+          nextStage = chunkContributors[currentIdx + 1]?.id ?? null;
+        }
       }
     }
 
     const nowIso = new Date().toISOString();
     const jobBase: MediaUrlRewriteJobState = {
       status: nextStage ? "running" : "completed",
-      stage: nextStage ?? "entries",
+      stage: nextStage ?? stage,
       targetHost,
       updatedCount,
       startedAt,
@@ -123,6 +130,10 @@ export async function runMediaUrlRewriteChunk(
     };
     await writeJobState(db, jobBase);
     if (nextStage) {
+      await opts?.job?.setPhase(nextStage);
+      if (opts?.job && (await opts.job.isCancelled())) {
+        return { done: true, updatedCount };
+      }
       await enqueueTask(env, {
         type: MEDIA_URL_REWRITE_TASK,
         data: {
@@ -135,17 +146,24 @@ export async function runMediaUrlRewriteChunk(
           updatedCount,
           startedAt,
         } satisfies MediaUrlRewriteTaskData,
+        ...(opts?.job
+          ? { _job: { id: opts.job.id, generation: opts.job.generation, managed: true } }
+          : {}),
       });
       return { done: false, updatedCount };
     }
     if (updatedCount > 0) {
       await prepareCacheEpochBumpStatement(db, nowIso).run();
       invalidateMetaSettingCaches(db);
+      await opts?.job?.advance("completed", { cacheScope: "full" });
+    } else {
+      await opts?.job?.complete();
     }
     return { done: true, updatedCount };
   } catch (err) {
     if (opts?.isFinalAttempt) {
       const nowIso = new Date().toISOString();
+      const errMsg = err instanceof Error ? err.message : String(err);
       await writeJobState(db, {
         status: "failed",
         stage,
@@ -154,8 +172,13 @@ export async function runMediaUrlRewriteChunk(
         startedAt,
         updatedAt: nowIso,
         finishedAt: nowIso,
-        error: err instanceof Error ? err.message : String(err),
-      }).catch(() => {});
+        error: errMsg,
+      }).catch((writeErr) => {
+        console.error("[media-url-rewrite] Failed to persist failed job state:", writeErr);
+      });
+      await opts?.job?.fail(errMsg).catch((finishErr: unknown) => {
+        console.warn("[media-url-rewrite] Failed to mark background job failed:", finishErr);
+      });
     }
     throw err;
   }

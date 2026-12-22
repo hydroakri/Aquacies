@@ -1,13 +1,20 @@
 import "@openrin/blog-core/events";
 import { registerBlogPermissions } from "@openrin/blog-core/rbac";
 import type { ResourceRuntimeService } from "@openrin/edge-core/resources";
-import { type AdminSettingsSection, defineServerPlugin } from "@openrin/plugin-kernel/server";
-import type { TurnstileService } from "@openrin/plugin-turnstile/server";
+import {
+  type AdminSettingsSection,
+  defineServerPlugin,
+  type TurnstileService,
+} from "@openrin/plugin-kernel/server";
 import type { RinEnv } from "@openrin/server";
 import { registerMcpToolList } from "@openrin/server/mcp-helpers";
 import { registerFriendsServerErrors } from "./i18n/server-errors.ts";
 import { FRIENDS_MIGRATIONS } from "./migrations.ts";
 import { FRIENDS_MCP_TOOLS } from "./server/mcp-tools.ts";
+import {
+  registerFriendsMediaHooks,
+  registerFriendsMediaRewriteHooks,
+} from "./server/media-hooks.ts";
 import { FRIEND_NOTIFICATION_EVENTS } from "./server/notification-events.ts";
 import { friendsLinksResourceSpec } from "./server/resource-schema.ts";
 import { friendsSettingsSection } from "./server/settings.ts";
@@ -49,7 +56,10 @@ export const friendsServerPlugin = defineServerPlugin({
   defaultEnabled: true,
   ownedTables: ["friends"],
   migrations: FRIENDS_MIGRATIONS,
-  inject: { required: ["router", "cron"], optional: ["notifier", "mcp", "turnstile", "queue"] },
+  inject: {
+    required: ["router", "cron"],
+    optional: ["notifier", "mcp", "turnstile", "queue", "cache"],
+  },
   apply(ctx) {
     const router = ctx.require("router");
     const cron = ctx.require("cron");
@@ -74,7 +84,9 @@ export const friendsServerPlugin = defineServerPlugin({
       cron.register("friends:health", async ({ db, env }) => {
         const { checkAllFriendsHealth } = await import("./server/friends-health.ts");
         const selfHost = extractSelfHost(env?.SITE_ORIGIN);
-        await checkAllFriendsHealth(db as unknown as D1Database, { selfHost }).catch(() => {});
+        await checkAllFriendsHealth(db as unknown as D1Database, { selfHost }).catch((err) => {
+          console.warn("[friends] Health check failed:", err);
+        });
       }),
     );
 
@@ -84,6 +96,13 @@ export const friendsServerPlugin = defineServerPlugin({
     ]);
 
     registerMcpToolList(ctx, FRIENDS_MCP_TOOLS);
+
+    ctx.inject(["cache"], (cacheCtx) => {
+      const cache = cacheCtx.require("cache");
+      if (cache.registerTableProvenance) {
+        cacheCtx.onDispose(cache.registerTableProvenance({ table: "friends", structural: true }));
+      }
+    });
 
     ctx.inject(["notifier"], (nCtx) => {
       const notifier = nCtx.require("notifier");
@@ -98,6 +117,28 @@ export const friendsServerPlugin = defineServerPlugin({
       ...(sections as AdminSettingsSection[]),
       friendsSettingsSection,
     ]);
+
+    ctx.on("settings:before-save", (payload) => {
+      const friendsSec = payload.sections.friends;
+      if (!friendsSec || !Object.hasOwn(friendsSec, "noticeMd")) return;
+      if (typeof friendsSec.noticeMd !== "string") return;
+      // Strip disallowed ASCII control chars (keep tab, LF, CR) before save/render.
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control char sanitization
+      const sanitized = friendsSec.noticeMd.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "").trim();
+      return {
+        ...payload,
+        sections: {
+          ...payload.sections,
+          friends: {
+            ...friendsSec,
+            noticeMd: sanitized,
+          },
+        },
+      };
+    });
+
+    ctx.on("media:collect-live-refs", registerFriendsMediaHooks);
+    ctx.on("media:rewrite-urls", registerFriendsMediaRewriteHooks);
 
     ctx.on("analytics:overview-batch", ({ db, statements, applyResults }) => {
       statements.push(db.prepare("SELECT COUNT(*) AS cnt FROM friends WHERE status = 'pending'"));
@@ -115,37 +156,57 @@ export const friendsServerPlugin = defineServerPlugin({
     ctx.inject(["queue"], (qCtx) => {
       const queue = qCtx.require("queue");
       qCtx.onDispose(
-        queue.register("friends:localize-avatars", async (data, taskCtx) => {
-          const payload = parseAvatarQueuePayload(data);
-          if (!payload) return;
-          const { localizeFriendAvatarsByIds } = await import("./server/friends-avatars.ts");
-          await localizeFriendAvatarsByIds(
-            {
-              db: taskCtx.db as unknown as D1Database,
-              env: taskCtx.env as unknown as RinEnv,
-              selfOrigin: payload.selfOrigin,
-              uploaderId: payload.uploaderId,
-            },
-            payload.ids,
-            { emit: ctx.emit },
-          );
-        }),
+        queue.register(
+          "friends:localize-avatars",
+          async (data, taskCtx) => {
+            const payload = parseAvatarQueuePayload(data);
+            if (!payload) return;
+            const { localizeFriendAvatarsByIds } = await import("./server/friends-avatars.ts");
+            await localizeFriendAvatarsByIds(
+              {
+                db: taskCtx.db as unknown as D1Database,
+                env: taskCtx.env as unknown as RinEnv,
+                selfOrigin: payload.selfOrigin,
+                uploaderId: payload.uploaderId,
+              },
+              payload.ids,
+              { emit: ctx.emit },
+            );
+          },
+          {
+            pluginId: "friends",
+            title: "adminFriends.taskLocalizeAvatars",
+            permission: "friends:manage",
+            cacheScope: "friends",
+            retryable: true,
+          },
+        ),
       );
       qCtx.onDispose(
-        queue.register("friends:recompress-avatars", async (data, taskCtx) => {
-          const payload = parseAvatarQueuePayload(data);
-          if (!payload) return;
-          const { recompressFriendAvatarsByIds } = await import("./server/friends-recompress.ts");
-          await recompressFriendAvatarsByIds(
-            {
-              db: taskCtx.db as unknown as D1Database,
-              env: taskCtx.env as unknown as RinEnv,
-              selfOrigin: payload.selfOrigin,
-              uploaderId: payload.uploaderId,
-            },
-            { ids: payload.ids, force: data.force === true, allowQueue: false, emit: ctx.emit },
-          );
-        }),
+        queue.register(
+          "friends:recompress-avatars",
+          async (data, taskCtx) => {
+            const payload = parseAvatarQueuePayload(data);
+            if (!payload) return;
+            const { recompressFriendAvatarsByIds } = await import("./server/friends-recompress.ts");
+            await recompressFriendAvatarsByIds(
+              {
+                db: taskCtx.db as unknown as D1Database,
+                env: taskCtx.env as unknown as RinEnv,
+                selfOrigin: payload.selfOrigin,
+                uploaderId: payload.uploaderId,
+              },
+              { ids: payload.ids, force: data.force === true, allowQueue: false, emit: ctx.emit },
+            );
+          },
+          {
+            pluginId: "friends",
+            title: "adminFriends.taskRecompressAvatars",
+            permission: "friends:manage",
+            cacheScope: "friends",
+            retryable: true,
+          },
+        ),
       );
     });
   },

@@ -1,17 +1,9 @@
-import type { MirrorStatusDTO, MirrorSyncJobDTO } from "@openrin/blog-core/contracts";
+import type { MirrorStatusDTO } from "@openrin/blog-core/contracts";
 import { putR2WithRetry } from "./r2-retry.ts";
-import {
-  MANIFEST_KEY,
-  MIRROR_DIRTY_KEY,
-  type MirrorSummary,
-  PROGRESS_KEY,
-  SUMMARY_KEY,
-} from "./types.ts";
+import { MANIFEST_KEY, MIRROR_DIRTY_KEY, type MirrorSummary, SUMMARY_KEY } from "./types.ts";
 
 export const MIRROR_STATUS_CACHE_TTL_MS = 20_000;
 export const MIRROR_STATUS_CACHE_MAX = 8;
-
-const RUNNING_JOB_STALE_MS = 120_000;
 
 export type MirrorStatusSnapshot = Omit<MirrorStatusDTO, "bound" | "bindingName" | "siteOrigin">;
 
@@ -115,27 +107,6 @@ function parseSummaryPayload(raw: string): { pageCount: number; epoch: number | 
   }
 }
 
-function parseProgressPayload(raw: string, nowMs: number): MirrorSyncJobDTO | null {
-  try {
-    const parsedJob = JSON.parse(raw) as MirrorSyncJobDTO;
-    if (!parsedJob || typeof parsedJob.status !== "string") return null;
-    if (
-      parsedJob.status === "running" &&
-      nowMs - Date.parse(parsedJob.updatedAt) > RUNNING_JOB_STALE_MS
-    ) {
-      return {
-        ...parsedJob,
-        status: "failed",
-        finishedAt: parsedJob.updatedAt,
-        error: "Sync timed out or was interrupted",
-      };
-    }
-    return parsedJob;
-  } catch {
-    return null;
-  }
-}
-
 function parseDirtyPayload(raw: string): { dirty: boolean; updatedAt: string | null } {
   try {
     const parsedDirty = JSON.parse(raw) as { dirty?: unknown; updatedAt?: unknown };
@@ -153,16 +124,17 @@ function parseDirtyPayload(raw: string): { dirty: boolean; updatedAt: string | n
 
 export async function readMirrorStatusSnapshot(
   bucket: R2Bucket,
-  options?: { prefix?: string; now?: number },
+  options?: { prefix?: string; now?: number; bypassCache?: boolean },
 ): Promise<MirrorStatusSnapshot> {
   const now = options?.now ?? Date.now();
   const cacheKey = getBucketCacheKey(bucket, options?.prefix ?? "");
-  const cached = getCachedSnapshot(cacheKey, now);
-  if (cached) return cached;
+  if (!options?.bypassCache) {
+    const cached = getCachedSnapshot(cacheKey, now);
+    if (cached) return cached;
+  }
 
-  const [summaryObj, progressObj, dirtyObj] = await Promise.all([
+  const [summaryObj, dirtyObj] = await Promise.all([
     bucket.get(SUMMARY_KEY).catch(() => null),
-    bucket.get(PROGRESS_KEY).catch(() => null),
     bucket.get(MIRROR_DIRTY_KEY).catch(() => null),
   ]);
 
@@ -209,9 +181,6 @@ export async function readMirrorStatusSnapshot(
     }
   }
 
-  const job = progressObj
-    ? parseProgressPayload(await progressObj.text().catch(() => ""), now)
-    : null;
   const dirty = dirtyObj
     ? parseDirtyPayload(await dirtyObj.text().catch(() => ""))
     : { dirty: false, updatedAt: null };
@@ -221,13 +190,13 @@ export async function readMirrorStatusSnapshot(
     initialized,
     pageCount,
     epoch,
-    job,
+    job: null,
     needsRebuild,
     dirtyUpdatedAt: needsRebuild ? dirty.updatedAt : null,
   };
 
-  // Never cache an active running job so progress polling always sees live R2 state
-  if (job?.status !== "running") {
+  // Never cache uninitialized state so isolates see live bootstrap completion
+  if (initialized) {
     setCachedSnapshot(cacheKey, snapshot, now);
   }
 

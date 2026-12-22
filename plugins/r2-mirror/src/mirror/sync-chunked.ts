@@ -1,17 +1,18 @@
 import { type RinEnv, resolveMirrorBucket, resolveTaskQueue } from "@openrin/server";
 import { AppError } from "@openrin/server/errors";
+import { syncPageInputDepsInR2 } from "@openrin/server/input-provenance";
+import { updateJobPhase } from "@openrin/server/task-manager";
 import { publicPathToR2Key } from "./paths.ts";
 import { prepareMirrorPlan } from "./plan.ts";
 import { isR2RateLimitError, putR2WithRetry } from "./r2-retry.ts";
 import { renderBatchToR2Detailed } from "./render.ts";
-import {
-  listR2KeysByPrefix,
-  readMirrorR2CacheConfig,
-  resolveMirrorDb,
-  writeMirrorSyncProgress,
-  writeMirrorSyncProgressIfAdvancing,
-} from "./storage.ts";
+import { listR2KeysByPrefix, readMirrorR2CacheConfig, resolveMirrorDb } from "./storage.ts";
 import { finalizeSmallMirrorPlan, processMirrorFinalize } from "./sync-chunked-finalize.ts";
+import {
+  finishMirrorTaskIfLive,
+  isMirrorTaskSuperseded,
+  setMirrorChunkProgressIdempotent,
+} from "./task-job-sync.ts";
 import {
   type MirrorChunkReceipt,
   type MirrorJobPlan,
@@ -174,6 +175,8 @@ export async function dispatchMirrorSyncChunked(
     startedAt?: string;
     d1Bookmark?: string;
     retryDelayMs?: number;
+    taskJobId?: string;
+    taskGeneration?: number;
   },
 ): Promise<{
   queued: boolean;
@@ -188,6 +191,7 @@ export async function dispatchMirrorSyncChunked(
   const mirror = resolveMirrorBucket(env);
   const plan = await prepareMirrorPlan(env, hint, options?.d1Bookmark);
   if (!mirror || !plan) {
+    await finishMirrorTaskIfLive(env.DB, options?.taskJobId, options?.taskGeneration, "completed");
     return { queued: false, written: 0, total: 0, deleted: 0, purged: 0, durationMs: 0 };
   }
   const startedAt = options?.startedAt ?? new Date().toISOString();
@@ -197,6 +201,17 @@ export async function dispatchMirrorSyncChunked(
     plan.r2Cache ?? (await readMirrorR2CacheConfig(resolveMirrorDb(env.DB, options?.d1Bookmark)));
 
   if (plan.pathsToWrite.length <= batchSize) {
+    const totalPaths = Math.max(1, plan.pathsToWrite.length);
+    if (options?.taskJobId && env.DB) {
+      await updateJobPhase(
+        env.DB,
+        options.taskJobId,
+        hint.tier ?? plan.scope,
+        undefined,
+        totalPaths,
+      );
+    }
+    const smallProgressStep = Math.max(1, Math.ceil(totalPaths / 4));
     const rendered = await renderBatchToR2Detailed(
       mirror.bucket,
       env,
@@ -205,6 +220,17 @@ export async function dispatchMirrorSyncChunked(
       options?.d1Bookmark,
       r2Cache,
       plan.prevHashes,
+      async (done, total) => {
+        if (done < total && (done % smallProgressStep === 0 || done === total - 1)) {
+          await setMirrorChunkProgressIdempotent(
+            env.DB,
+            options?.taskJobId,
+            options?.taskGeneration,
+            done,
+            total,
+          );
+        }
+      },
     );
     const finalized = await finalizeSmallMirrorPlan(
       mirror.bucket,
@@ -218,6 +244,9 @@ export async function dispatchMirrorSyncChunked(
         unchangedKeys: rendered.unchangedKeys,
         failedKeys: rendered.failedKeys,
         hashes: rendered.hashes,
+        depEntries: rendered.depEntries,
+        taskJobId: options?.taskJobId,
+        taskGeneration: options?.taskGeneration,
       },
     );
     return {
@@ -255,30 +284,33 @@ export async function dispatchMirrorSyncChunked(
     keysToDelete: plan.keysToDelete,
     writtenKeys: initialWritten,
     baseKeys: plan.baseKeys,
+    ...(plan.prevKeys ? { prevKeys: plan.prevKeys } : {}),
     entryKeys: plan.entryKeys,
+    ...(plan.entryTags ? { entryTags: plan.entryTags } : {}),
     ...(plan.pluginKeys ? { pluginKeys: plan.pluginKeys } : {}),
     ...(plan.prevHashes ? { prevHashes: plan.prevHashes } : {}),
     r2Cache,
     totalChunks,
     totalPaths: plan.pathsToWrite.length,
     initialWrittenCount: initialWritten.length,
+    ...(options?.taskJobId ? { taskJobId: options.taskJobId } : {}),
+    ...(options?.taskGeneration !== undefined ? { taskGeneration: options.taskGeneration } : {}),
   };
   await putR2WithRetry(mirror.bucket, mirrorJobPlanKey(jobId), JSON.stringify(jobPlan), {
     httpMetadata: { contentType: "application/json", cacheControl: "no-store" },
   });
-  if (trackProgress) {
-    await writeMirrorSyncProgress(mirror.bucket, {
-      status: "running",
-      total: plan.pathsToWrite.length,
-      completed: initialOffset,
-      written: initialWritten.length,
-      deleted: 0,
-      purged: 0,
-      startedAt,
-      updatedAt: new Date().toISOString(),
-      finishedAt: null,
-      durationMs: null,
-    }).catch(() => {});
+  if (options?.taskJobId && env.DB) {
+    await updateJobPhase(
+      env.DB,
+      options.taskJobId,
+      hint.tier ?? plan.scope,
+      {
+        totalPaths: plan.pathsToWrite.length,
+        totalChunks,
+        scope: plan.scope,
+      },
+      Math.max(1, plan.pathsToWrite.length),
+    );
   }
 
   const messages = chunks.map((chunkPaths, chunkIndex) => {
@@ -299,6 +331,10 @@ export async function dispatchMirrorSyncChunked(
           d1Bookmark: options?.d1Bookmark,
           r2Cache,
           trackProgress,
+          ...(options?.taskJobId ? { taskJobId: options.taskJobId } : {}),
+          ...(options?.taskGeneration !== undefined
+            ? { taskGeneration: options.taskGeneration }
+            : {}),
         },
       },
     };
@@ -309,21 +345,10 @@ export async function dispatchMirrorSyncChunked(
     const message = err instanceof Error ? err.message || err.name : String(err);
     console.error("[mirror] Failed to enqueue mirror render batches:", message, err);
     await mirror.bucket.delete(mirrorJobPlanKey(jobId)).catch(() => {});
-    if (trackProgress) {
-      const now = new Date().toISOString();
-      await writeMirrorSyncProgress(mirror.bucket, {
-        status: "failed",
-        total: plan.pathsToWrite.length,
-        completed: initialOffset,
-        written: initialWritten.length,
-        deleted: 0,
-        purged: 0,
-        startedAt,
-        updatedAt: now,
-        finishedAt: now,
-        durationMs: Math.max(0, Date.now() - Date.parse(startedAt)),
+    if (options?.taskJobId && env.DB) {
+      await finishMirrorTaskIfLive(env.DB, options.taskJobId, options.taskGeneration, "failed", {
         error: `Failed to enqueue background sync: ${message}`,
-      }).catch(() => {});
+      });
     }
     throw AppError.raw("BAD_GATEWAY", 502, `Failed to enqueue background sync: ${message}`);
   }
@@ -339,6 +364,9 @@ export async function processMirrorRenderBatch(
   const batchSize = resolveMirrorBatchSize(env);
 
   if (Array.isArray(data.paths) && typeof data.chunkIndex === "number") {
+    if (await isMirrorTaskSuperseded(env.DB, data.taskJobId, data.taskGeneration)) {
+      return;
+    }
     const batchRendered = await renderBatchToR2Detailed(
       mirror.bucket,
       env,
@@ -356,6 +384,7 @@ export async function processMirrorRenderBatch(
         : {}),
       ...(batchRendered.failedKeys.length > 0 ? { failedKeys: batchRendered.failedKeys } : {}),
       ...(Object.keys(batchRendered.hashes).length > 0 ? { hashes: batchRendered.hashes } : {}),
+      ...(batchRendered.depEntries.length > 0 ? { depEntries: batchRendered.depEntries } : {}),
       processed: data.paths.length,
     };
     await putR2WithRetry(
@@ -371,22 +400,23 @@ export async function processMirrorRenderBatch(
     const doneChunks = receiptKeys.length;
     const totalChunks = Math.max(1, data.totalChunks ?? 1);
 
-    if (data.trackProgress && doneChunks < totalChunks) {
-      const totalPaths = data.totalPaths ?? totalChunks * batchSize;
-      const initialOffset = data.initialOffset ?? 0;
-      const completed = Math.min(totalPaths, initialOffset + doneChunks * batchSize);
-      await writeMirrorSyncProgressIfAdvancing(mirror.bucket, {
-        status: "running",
-        total: totalPaths,
-        completed,
-        written: completed,
-        deleted: 0,
-        purged: 0,
-        startedAt: data.startedAt ?? new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        finishedAt: null,
-        durationMs: null,
-      }).catch(() => {});
+    const progressStep = Math.max(1, Math.ceil(totalChunks / 4));
+    const shouldReportProgress = doneChunks === totalChunks - 1 || doneChunks % progressStep === 0;
+    if (data.taskJobId && env.DB && doneChunks < totalChunks && shouldReportProgress) {
+      const totalPaths = Math.max(1, data.totalPaths ?? totalChunks * batchSize);
+      const completedPages = Math.min(
+        totalPaths - 1,
+        (data.initialOffset ?? 0) + doneChunks * batchSize,
+      );
+      if (totalPaths > 1) {
+        await setMirrorChunkProgressIdempotent(
+          env.DB,
+          data.taskJobId,
+          data.taskGeneration,
+          completedPages,
+          totalPaths,
+        );
+      }
     }
 
     if (doneChunks >= totalChunks) {
@@ -398,6 +428,8 @@ export async function processMirrorRenderBatch(
             jobId: data.jobId,
             origin: data.origin,
             trackProgress: data.trackProgress,
+            taskJobId: data.taskJobId,
+            taskGeneration: data.taskGeneration,
           });
         } catch (err) {
           await mirror.bucket.delete(lockKey).catch(() => {});
@@ -434,19 +466,8 @@ export async function processMirrorRenderBatch(
   });
 
   const nextOffset = offset + batchPaths.length;
-  if (data.trackProgress) {
-    await writeMirrorSyncProgress(mirror.bucket, {
-      status: "running",
-      total: plan.pathsToWrite.length,
-      completed: Math.min(nextOffset, plan.pathsToWrite.length),
-      written: plan.writtenKeys.length,
-      deleted: 0,
-      purged: 0,
-      startedAt: plan.startedAt,
-      updatedAt: new Date().toISOString(),
-      finishedAt: null,
-      durationMs: null,
-    }).catch(() => {});
+  if (batchRendered.depEntries.length > 0) {
+    await syncPageInputDepsInR2(mirror.bucket, batchRendered.depEntries);
   }
 
   if (nextOffset < plan.pathsToWrite.length) {

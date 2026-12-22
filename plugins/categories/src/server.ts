@@ -22,7 +22,7 @@ export const categoriesServerPlugin = defineServerPlugin({
   defaultEnabled: false,
   ownedTables: ["categories"],
   migrations: CATEGORIES_MIGRATIONS,
-  inject: ["db", "router"],
+  inject: { required: ["db", "router"], optional: ["cache"] },
   apply(ctx) {
     const dbSvc = ctx.require("db");
     const router = ctx.require("router");
@@ -38,36 +38,64 @@ export const categoriesServerPlugin = defineServerPlugin({
       ),
     );
 
-    ctx.on("entry:write-batch", ({ entryId, entrySlug, body, statements, db: reqDb }) => {
-      const targetDb = reqDb ?? dbSvc.raw;
-      if (body.categoryId === undefined) return;
-      if (body.categoryId === null) {
-        statements.push(
-          entrySlug
-            ? targetDb
-                .prepare("UPDATE entries SET category_id = NULL WHERE slug = ?")
-                .bind(entrySlug)
-            : targetDb.prepare("UPDATE entries SET category_id = NULL WHERE id = ?").bind(entryId),
+    ctx.inject(["cache"], (cacheCtx) => {
+      const cache = cacheCtx.require("cache");
+      if (cache.registerTableProvenance) {
+        cacheCtx.onDispose(
+          cache.registerTableProvenance({ table: "categories", structural: true }),
         );
-        return;
       }
-      const catId = Number(body.categoryId);
-      if (Number.isSafeInteger(catId) && catId > 0) {
+    });
+
+    ctx.on(
+      "entry:write-batch",
+      async ({ entryId, entrySlug, isNew, body, statements, db: reqDb }) => {
+        const targetDb = reqDb ?? dbSvc.raw;
+        if (body.categoryId === undefined) return;
+        const nextCatId =
+          body.categoryId === null
+            ? null
+            : Number.isSafeInteger(Number(body.categoryId)) && Number(body.categoryId) > 0
+              ? Number(body.categoryId)
+              : undefined;
+        if (nextCatId === undefined) return;
+        if (!isNew && entryId) {
+          const current = await targetDb
+            .prepare("SELECT category_id FROM entries WHERE id = ? LIMIT 1")
+            .bind(entryId)
+            .first<{ category_id: number | null }>()
+            .catch(() => null);
+          if (current && (current.category_id ?? null) === nextCatId) {
+            return;
+          }
+        }
+        if (nextCatId === null) {
+          statements.push(
+            entrySlug
+              ? targetDb
+                  .prepare("UPDATE entries SET category_id = NULL WHERE slug = ?")
+                  .bind(entrySlug)
+              : targetDb
+                  .prepare("UPDATE entries SET category_id = NULL WHERE id = ?")
+                  .bind(entryId),
+          );
+          return;
+        }
         statements.push(
           entrySlug
             ? targetDb
                 .prepare(
                   "UPDATE entries SET category_id = CASE WHEN EXISTS(SELECT 1 FROM categories WHERE id = ?) THEN ? ELSE NULL END WHERE slug = ?",
                 )
-                .bind(catId, catId, entrySlug)
+                .bind(nextCatId, nextCatId, entrySlug)
             : targetDb
                 .prepare(
                   "UPDATE entries SET category_id = CASE WHEN EXISTS(SELECT 1 FROM categories WHERE id = ?) THEN ? ELSE NULL END WHERE id = ?",
                 )
-                .bind(catId, catId, entryId),
+                .bind(nextCatId, nextCatId, entryId),
         );
-      }
-    });
+      },
+    );
 
     const applyCategoryRows = (
       results: ReadonlyArray<{ results?: unknown[] }>,
@@ -153,18 +181,27 @@ export const categoriesServerPlugin = defineServerPlugin({
       params.push(...filterClause.whereArgs);
     });
 
-    ctx.on("sitemap:urls", async (urls) => {
-      const rows = await loadRawCategories(dbSvc.raw as unknown as D1Database);
-      const next = [...urls, { path: "/categories", changefreq: "weekly", priority: 0.5 }];
-      for (const row of rows) {
-        next.push({
-          path: `/categories/${row.slug}`,
-          lastmod: row.updated_at ? row.updated_at.slice(0, 10) : undefined,
-          changefreq: "weekly",
-          priority: 0.4,
-        });
-      }
-      return next;
+    ctx.on("sitemap:batch-plan", ({ db, statements, applyResults }) => {
+      statements.push(
+        db.prepare("SELECT slug, updated_at FROM categories ORDER BY sort_order ASC, id ASC"),
+      );
+      applyResults.push((results, offset, urls) => {
+        urls.push({ path: "/categories", changefreq: "weekly", priority: 0.5 });
+        const rows = (results[offset]?.results ?? []) as Array<{
+          slug: string;
+          updated_at?: string | null;
+        }>;
+        for (const row of rows) {
+          if (!row.slug) continue;
+          urls.push({
+            path: `/categories/${row.slug}`,
+            lastmod: row.updated_at ? row.updated_at.slice(0, 10) : undefined,
+            changefreq: "weekly",
+            priority: 0.4,
+          });
+        }
+        return 1;
+      });
     });
   },
 });

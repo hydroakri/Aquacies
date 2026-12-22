@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { CategoryDTO, EntrySummaryDTO } from "@openrin/blog-core/contracts";
-import { createApiApp, type RinEnv } from "@openrin/server";
+import { createApiApp, getHostForApp, type RinEnv } from "@openrin/server";
 import { createPublicMetaApp } from "@openrin/server/meta";
 import { createSqliteD1Mock } from "../../../../tests/server/d1-mock.ts";
 import {
@@ -49,7 +49,20 @@ async function setupCategoriesApi() {
     ],
   });
 
-  const meta = createPublicMetaApp({ extraRoutes: [registerSitemapRoute] });
+  const meta = createPublicMetaApp({
+    extraRoutes: [
+      (app) => {
+        app.use("*", async (c, next) => {
+          const host = getHostForApp(api);
+          if (host) {
+            c.set("pluginHost", host);
+          }
+          await next();
+        });
+      },
+      registerSitemapRoute,
+    ],
+  });
 
   const req = (path: string, init?: RequestInit) =>
     api.fetch(new Request(`https://rin.example${path}`, init), env);
@@ -130,7 +143,6 @@ describe("@openrin/plugin-categories API", () => {
       sortOrder: 1,
     });
     expect(techRes.status).toBe(201);
-    expect(techRes.headers.get("X-Rin-Cache-Scope")).toBe("full");
     const { category: tech } = (await techRes.json()) as { category: CategoryDTO };
 
     // Duplicate slug rejected with 409
@@ -172,14 +184,12 @@ describe("@openrin/plugin-categories API", () => {
     });
     expect(descCycleRes.status).toBe(400);
 
-    // Valid update sets X-Rin-Cache-Scope: full
     const updateRes = await req(`/v1/admin/categories/${fe.id}`, {
       method: "PUT",
       headers: authHeaders,
       body: JSON.stringify({ description: "Web UI engineering" }),
     });
     expect(updateRes.status).toBe(200);
-    expect(updateRes.headers.get("X-Rin-Cache-Scope")).toBe("full");
 
     // 5. Assign posts to tech, fe, vue, plus an unpublished draft in vue
     const createPost = async (slug: string, status: "published" | "draft", categoryId: number) => {
@@ -265,7 +275,6 @@ describe("@openrin/plugin-categories API", () => {
       headers: authHeaders,
     });
     expect(delRes.status).toBe(200);
-    expect(delRes.headers.get("X-Rin-Cache-Scope")).toBe("full");
 
     const pFeAfter = (await (
       await req(`/v1/admin/entries/${pFe.id}`, { headers: authHeaders })

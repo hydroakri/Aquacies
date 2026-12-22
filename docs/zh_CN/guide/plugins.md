@@ -7,7 +7,7 @@ Rin 的插件与主题会在构建时静态打包进站点，运行时无需额�
 ### 在管理后台管理
 
 1. 打开 **管理后台 → 功能模块**，切换到 **部署与更新** 标签页，点击 **创建 GitHub App** 并授权安装到你的 Rin 仓库。
-2. 在插件列表中填入仓库地址（例如 `openRin/theme-shiue#main`），也可在同一页面切换发布频道（`release` / `rc` / `alpha` / `nightly` / 源码构建 `dev`）。
+2. 在插件列表中填入仓库地址（例如 `openRin/theme-shiue#main`），也可在同一页面切换发布频道（`release` / `nightly` / 源码构建 `dev`；历史 `rc`、`alpha` 自动映射到 `release`）。
 3. 点击 **立即部署**，后台会自动更新仓库变量并触发 GitHub Actions 重新构建部署。
 
 ![功能模块与依赖管理页面](/screenshots/admin-modules.webp)
@@ -36,7 +36,7 @@ RIN_PLUGINS="local:./my-plugin" bun run build
 <details>
 <summary>裁剪内置插件</summary>
 
-Rin 默认打包 **23 个内置插件**（9 个来自 `openRin/sdk` 的平台核心插件 + 14 个内置博客插件）以及默认 `classic` 主题，并与 `@openrin/preset-blog` 一同发布至 `release`、`rc`、`alpha` 与 `nightly` 四个 npm 频道（`dev` 仅由 CI 从 `main` 源码构建）。
+Rin 默认打包 **23 个内置插件**（9 个来自 `openRin/sdk` 的平台核心插件 + 14 个内置博客插件）以及默认 `classic` 主题，并与 `@openrin/preset-blog` 一同发布至 `release` 与 `nightly` 两个主 npm 频道（`rc`、`alpha` 保留为单调同步的 `release` 兼容别名，`dev` 仅由 CI 从 `main` 源码构建）。
 
 - 在官方模板仓库（`openRin/rin-template`）中，可在 `rin.config.ts` 调用 `defineBlogAppConfig({ plugins: [...] })` 自定义打包列表。
 - 在源码贡献环境或 CI 中，可通过 `RIN_BUILTIN_PLUGINS` 覆盖默认列表：
@@ -62,8 +62,8 @@ RIN_BUILTIN_PLUGINS="admin-console,auth,entries,media,renderer-jsx,themes,module
 | [`themes`](/sdk/plugins/themes) | 否 | 启用 | 主题注册表、外观参数与主题切换 |
 | [`notifications`](/sdk/plugins/notifications) | 否 | 启用 | 统一通知中心（Webhook、Resend 与 Cloudflare 邮件发送） |
 | [`mcp`](/sdk/plugins/mcp) | 否 | 启用 | 内置 Streamable HTTP MCP 服务端（`/api/mcp`） |
-| [`turnstile`](/sdk/plugins/turnstile) | 否 | 启用 | Cloudflare Turnstile 人机验证服务 |
-| [`oauth-oidc`](/sdk/plugins/oauth-oidc) | 否 | 启用 | 通用 OAuth2 / OIDC 登录（支持 GitHub 等外部登录提供方） |
+
+> 通用 OAuth2 / OIDC 登录（[`plugin-oauth-oidc`](/ecosystem/plugin-oauth-oidc)）与 Cloudflare Turnstile 人机验证（[`plugin-turnstile`](/ecosystem/plugin-turnstile)）为独立官方插件，可通过 `RIN_PLUGINS` 按需安装。
 
 ### 内置博客插件（14 个）
 
@@ -106,6 +106,8 @@ RIN_BUILTIN_PLUGINS="admin-console,auth,entries,media,renderer-jsx,themes,module
 | `openRin/plugin-now` | IndieWeb 近况与装备清单（`/now`、`/uses`），零客户端 JS 纯 SSR、快照自动归档与 MCP 工具 |
 | `openRin/plugin-blog-cards` | 边缘动态 SVG 博客名片与徽章（`/cards/*.svg`），4 套主题、严格 XML 转义、后台实时预览工作台 |
 | `openRin/plugin-polls` | 文章互动投票（`slots.afterProse` + `/polls`），支持单选/多选、截止时间、SHA-256 去重与静态镜像实时注水 |
+| `openRin/plugin-downloads` | 资源下载面板（`slots.afterProse` + `/downloads`），支持多镜像链接、一键复制提取码、实时下载计数与静态镜像实时注水 |
+| `openRin/plugin-showcase` | 产品展示与落地页（`/apps` + `/apps/:slug`），支持可选首页接管、多平台下载矢量按钮、截图灯箱、JSON Feed 1.1（`_openrin_product`）导出与 `showcase:after-content` 联动插槽 |
 
 ## 开发自定义插件或主题
 

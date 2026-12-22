@@ -6,6 +6,7 @@ import {
 import {
   buildMediaBlurHashLookup,
   buildMediaVariantsLookup,
+  extractOriginalBlobFromVariantPath,
   type MediaBlurHashLookup,
   type MediaVariantDTO,
   type MediaVariantPreset,
@@ -76,7 +77,15 @@ export function collectCandidateMediaUrls(urls: Iterable<string | null | undefin
       candidates.add(withoutQuery);
       const blobIdx = withoutQuery.indexOf("/blob/");
       if (blobIdx >= 0) {
-        candidates.add(withoutQuery.slice(blobIdx));
+        const blobPath = withoutQuery.slice(blobIdx);
+        candidates.add(blobPath);
+        const parentBlobPath = extractOriginalBlobFromVariantPath(blobPath);
+        if (parentBlobPath) {
+          candidates.add(parentBlobPath);
+          if (blobIdx > 0) {
+            candidates.add(`${withoutQuery.slice(0, blobIdx)}${parentBlobPath}`);
+          }
+        }
       }
     }
   }

@@ -2,6 +2,7 @@
 import "@openrin/ui/styles/prose.less";
 import "../styles/editor.less";
 import { toastApiError, useAdminI18n } from "@openrin/admin-runtime";
+import { PluginSlot } from "@openrin/admin-ui";
 import { renderMarkdownEdgeSync } from "@openrin/markdown/browser";
 import { RinButton, RinFileUpload, RinRow } from "@openrin/ui";
 import { appendBlurHashFragment } from "@openrin/ui/blurhash";
@@ -19,7 +20,10 @@ import {
   Pencil,
 } from "lucide-vue-next";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useEditorScrollSync } from "../lib/editor-scroll-sync.ts";
 import { adminMediaApi } from "../lib/media-api.ts";
+import { createPreviewDomPatcher } from "../lib/preview-dom-patcher.ts";
+import { type EmbedPreviewFetcher, useEmbedPreview } from "../lib/use-embed-preview.ts";
 import { useProsePreview } from "../lib/use-prose-preview.ts";
 import {
   handlePreviewImageError,
@@ -29,6 +33,10 @@ import {
 const props = defineProps<{
   modelValue: string;
   placeholder?: string;
+  entrySlug?: string;
+  entryId?: number | null;
+  locale?: string;
+  embedPreviewFetcher?: EmbedPreviewFetcher;
 }>();
 
 const emit = defineEmits<{
@@ -49,6 +57,18 @@ const { ensureMediaVariantsLoaded, mergeUploadedAsset, rewriteHtml } =
   useResponsiveMediaPreview("md");
 
 const renderedPreviewHtml = computed(() => rewriteHtml(previewHtml.value));
+const patcher = createPreviewDomPatcher();
+const embedPreview = useEmbedPreview({
+  fetcher: props.embedPreviewFetcher,
+  missingLabel: () => t("adminEditor.embedNotFound"),
+  errorLabel: () => t("adminEditor.embedLoadFailed"),
+});
+const scrollSync = useEditorScrollSync({
+  textareaRef,
+  previewRef,
+  getSource: () => props.modelValue,
+  isEnabled: () => viewMode.value === "split",
+});
 
 function toggleFullscreen() {
   isFullscreen.value = !isFullscreen.value;
@@ -62,14 +82,47 @@ function handleEscapeKey(ev: KeyboardEvent) {
 
 let renderTimer: ReturnType<typeof setTimeout> | null = null;
 let previewDirty = true;
+let lastScheduledSource: string | null = null;
+let lastCompiledSource: string | null = null;
+
+function applyPreviewPatch(html: string) {
+  const el = previewRef.value;
+  if (!el || viewMode.value === "edit") return;
+  const wasPinned = scrollSync.isEditorPinnedToBottom();
+  const res = patcher.patch(el, html);
+  const finishLayout = () => {
+    patcher.clearHeightLocks();
+    scrollSync.invalidateAnchors();
+    scrollSync.syncIfPinnedToBottom(wasPinned);
+  };
+  if (res.changed) {
+    scrollSync.invalidateAnchors();
+    scrollSync.syncIfPinnedToBottom(wasPinned);
+  }
+  embedPreview.hydrate(el, {
+    locale: props.locale || "zh-CN",
+    entrySlug: props.entrySlug || "",
+    onLayoutChange: finishLayout,
+  });
+  if (res.needsEnhance) {
+    void runPreviewEnhancements().then(finishLayout);
+  } else {
+    patcher.clearHeightLocks();
+  }
+}
 
 function triggerPreview(source: string) {
   if (viewMode.value === "edit") {
     previewDirty = true;
     return;
   }
+  if (source === lastCompiledSource && !previewDirty) {
+    return;
+  }
   const compiled = renderMarkdownEdgeSync(source, { allowStyleBlocks: true });
   previewHtml.value = compiled.renderedHtml;
+  lastCompiledSource = source;
+  lastScheduledSource = source;
   previewDirty = false;
   if (compiled.renderedHtml.includes("<img")) {
     ensureMediaVariantsLoaded();
@@ -77,23 +130,30 @@ function triggerPreview(source: string) {
 }
 
 function schedulePreview(source: string) {
-  if (renderTimer) {
-    clearTimeout(renderTimer);
-    renderTimer = null;
-  }
   if (viewMode.value === "edit") {
     previewDirty = true;
     return;
   }
+  if (source === lastScheduledSource && renderTimer) {
+    return;
+  }
+  if (renderTimer) {
+    clearTimeout(renderTimer);
+    renderTimer = null;
+  }
+  if (source === lastCompiledSource && !previewDirty) {
+    lastScheduledSource = source;
+    return;
+  }
+  lastScheduledSource = source;
   renderTimer = setTimeout(() => {
     renderTimer = null;
     triggerPreview(source);
-  }, 100);
+  }, 150);
 }
 
 function updateText(nextText: string, selStart?: number, selEnd?: number) {
   emit("update:modelValue", nextText);
-  schedulePreview(nextText);
   if (selStart !== undefined) {
     void nextTick().then(() => {
       const el = textareaRef.value;
@@ -115,10 +175,34 @@ function insertSnippet(before: string, after = "") {
   updateText(nextText, from + before.length, from + before.length + selected.length);
 }
 
+function insertBlock(blockMarkdown: string) {
+  const trimmed = blockMarkdown.trim();
+  if (!trimmed) return;
+  const el = textareaRef.value;
+  const text = props.modelValue;
+  const from = el?.selectionStart ?? text.length;
+  const to = el?.selectionEnd ?? from;
+  const before = text.slice(0, from);
+  const after = text.slice(to);
+  const prefix =
+    before.length === 0 ? "" : before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+  const suffix =
+    after.length === 0
+      ? "\n"
+      : after.startsWith("\n\n")
+        ? ""
+        : after.startsWith("\n")
+          ? "\n"
+          : "\n\n";
+  const replacement = `${prefix}${trimmed}${suffix}`;
+  const nextText = `${before}${replacement}${after}`;
+  const cursor = from + replacement.length;
+  updateText(nextText, cursor, cursor);
+}
+
 function handleInput(event: Event) {
   const text = (event.target as HTMLTextAreaElement).value;
   emit("update:modelValue", text);
-  schedulePreview(text);
 }
 
 function indentSelection(outdent: boolean) {
@@ -242,26 +326,44 @@ onMounted(() => {
   window.addEventListener("keydown", handleEscapeKey);
   if (viewMode.value !== "edit") {
     triggerPreview(props.modelValue);
-    void nextTick().then(runPreviewEnhancements);
+    void nextTick().then(() => applyPreviewPatch(renderedPreviewHtml.value));
   } else {
     previewDirty = true;
   }
 });
 
 watch(viewMode, (mode) => {
-  if (mode !== "edit" && previewDirty) {
+  if (mode === "edit") return;
+  if (previewDirty) {
     if (renderTimer) {
       clearTimeout(renderTimer);
       renderTimer = null;
     }
     triggerPreview(props.modelValue);
   }
+  void nextTick().then(() => {
+    applyPreviewPatch(renderedPreviewHtml.value);
+    if (mode === "split") {
+      scrollSync.syncPreviewToEditorNow();
+    }
+  });
+});
+
+watch(isFullscreen, () => {
+  void nextTick().then(() => {
+    scrollSync.invalidateAnchors();
+    if (viewMode.value === "split") {
+      scrollSync.syncPreviewToEditorNow();
+    }
+  });
 });
 
 watch(
-  [renderedPreviewHtml, viewMode],
-  () => {
-    runPreviewEnhancements();
+  renderedPreviewHtml,
+  (html) => {
+    if (viewMode.value !== "edit") {
+      applyPreviewPatch(html);
+    }
   },
   { flush: "post" },
 );
@@ -273,9 +375,27 @@ watch(
   },
 );
 
+watch(
+  () => props.locale,
+  () => {
+    const el = previewRef.value;
+    if (!el || viewMode.value === "edit") return;
+    embedPreview.hydrate(el, {
+      locale: props.locale || "zh-CN",
+      entrySlug: props.entrySlug || "",
+      onLayoutChange: () => {
+        scrollSync.invalidateAnchors();
+      },
+    });
+  },
+);
+
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleEscapeKey);
   if (renderTimer) clearTimeout(renderTimer);
+  embedPreview.dispose();
+  patcher.reset();
+  scrollSync.dispose();
 });
 </script>
 
@@ -283,42 +403,54 @@ onBeforeUnmount(() => {
   <div class="admin-editor-box" :data-fullscreen="isFullscreen ? 'true' : undefined">
     <RinRow :gap="2" align="center" justify="between" wrap class="admin-editor-toolbar">
       <RinRow :gap="1" align="center" wrap>
-        <RinButton variant="ghost" size="sm" :title="t('adminEditor.heading')" @click="insertSnippet('## ', '')">
+        <RinButton variant="ghost" size="sm" :title="t('adminEditor.heading')" :aria-label="t('adminEditor.heading')" @click="insertSnippet('## ', '')">
           <Heading2 :size="15" />
         </RinButton>
-        <RinButton variant="ghost" size="sm" :title="t('adminEditor.bold')" @click="insertSnippet('**', '**')">
+        <RinButton variant="ghost" size="sm" :title="t('adminEditor.bold')" :aria-label="t('adminEditor.bold')" @click="insertSnippet('**', '**')">
           <Bold :size="15" />
         </RinButton>
-        <RinButton variant="ghost" size="sm" :title="t('adminEditor.italic')" @click="insertSnippet('*', '*')">
+        <RinButton variant="ghost" size="sm" :title="t('adminEditor.italic')" :aria-label="t('adminEditor.italic')" @click="insertSnippet('*', '*')">
           <Italic :size="15" />
         </RinButton>
-        <RinButton variant="ghost" size="sm" :title="t('adminEditor.codeBlock')" @click="insertSnippet('\n```ts\n', '\n```\n')">
+        <RinButton variant="ghost" size="sm" :title="t('adminEditor.codeBlock')" :aria-label="t('adminEditor.codeBlock')" @click="insertSnippet('\n```ts\n', '\n```\n')">
           <Code :size="15" />
         </RinButton>
-        <RinButton variant="ghost" size="sm" :title="t('adminEditor.link')" @click="insertSnippet('[', '](https://)')">
+        <RinButton variant="ghost" size="sm" :title="t('adminEditor.link')" :aria-label="t('adminEditor.link')" @click="insertSnippet('[', '](https://)')">
           <Link2 :size="15" />
         </RinButton>
         <RinFileUpload variant="button" accept="image/*" @select="handleFileSelect">
-          <RinButton variant="ghost" size="sm" :title="t('adminEditor.uploadImage')">
+          <RinButton variant="ghost" size="sm" :title="t('adminEditor.uploadImage')" :aria-label="t('adminEditor.uploadImage')">
             <ImagePlus :size="15" />
           </RinButton>
         </RinFileUpload>
+        <PluginSlot
+          name="editor:toolbar"
+          :slot-props="{
+            insertSnippet,
+            insertBlock,
+            entrySlug: props.entrySlug ?? '',
+            entryId: props.entryId ?? null,
+            locale: props.locale ?? '',
+          }"
+        />
       </RinRow>
 
       <RinRow :gap="1" align="center" wrap>
-        <RinButton :variant="viewMode === 'edit' ? 'secondary' : 'ghost'" size="sm" :title="t('adminEditor.modeEdit')" @click="viewMode = 'edit'">
+        <RinButton :variant="viewMode === 'edit' ? 'secondary' : 'ghost'" size="sm" :title="t('adminEditor.modeEdit')" :aria-label="t('adminEditor.modeEdit')" :aria-pressed="viewMode === 'edit'" @click="viewMode = 'edit'">
           <Pencil :size="14" />
         </RinButton>
-        <RinButton :variant="viewMode === 'split' ? 'secondary' : 'ghost'" size="sm" :title="t('adminEditor.modeSplit')" @click="viewMode = 'split'">
+        <RinButton :variant="viewMode === 'split' ? 'secondary' : 'ghost'" size="sm" :title="t('adminEditor.modeSplit')" :aria-label="t('adminEditor.modeSplit')" :aria-pressed="viewMode === 'split'" @click="viewMode = 'split'">
           <Columns2 :size="14" />
         </RinButton>
-        <RinButton :variant="viewMode === 'preview' ? 'secondary' : 'ghost'" size="sm" :title="t('adminEditor.modePreview')" @click="viewMode = 'preview'">
+        <RinButton :variant="viewMode === 'preview' ? 'secondary' : 'ghost'" size="sm" :title="t('adminEditor.modePreview')" :aria-label="t('adminEditor.modePreview')" :aria-pressed="viewMode === 'preview'" @click="viewMode = 'preview'">
           <Eye :size="14" />
         </RinButton>
         <RinButton
           variant="ghost"
           size="sm"
           :title="isFullscreen ? t('adminEditor.exitFullscreen') : t('adminEditor.fullscreen')"
+          :aria-label="isFullscreen ? t('adminEditor.exitFullscreen') : t('adminEditor.fullscreen')"
+          :aria-pressed="isFullscreen"
           @click="toggleFullscreen"
         >
           <Minimize2 v-if="isFullscreen" :size="14" />
@@ -333,9 +465,14 @@ onBeforeUnmount(() => {
         ref="textareaRef"
         :value="props.modelValue"
         :placeholder="props.placeholder"
+        :aria-label="props.placeholder || t('adminEditor.modeEdit')"
         class="admin-editor-textarea"
         spellcheck="false"
         @input="handleInput"
+        @scroll="scrollSync.onEditorScroll"
+        @wheel.passive="scrollSync.onEditorUserInteract"
+        @pointerdown.passive="scrollSync.onEditorUserInteract"
+        @touchstart.passive="scrollSync.onEditorUserInteract"
         @keydown="handleEditorKeydown"
         @blur="clearEscapeTab"
         @paste="handlePaste"
@@ -345,8 +482,12 @@ onBeforeUnmount(() => {
         v-show="viewMode !== 'edit'"
         ref="previewRef"
         class="admin-editor-preview rin-prose"
+        @scroll="scrollSync.onPreviewScroll"
+        @wheel.passive="scrollSync.onPreviewUserInteract"
+        @pointerdown.passive="scrollSync.onPreviewUserInteract"
+        @touchstart.passive="scrollSync.onPreviewUserInteract"
+        @load.capture="scrollSync.invalidateAnchors"
         @error.capture="handlePreviewImageError"
-        v-html="renderedPreviewHtml"
       />
     </div>
   </div>

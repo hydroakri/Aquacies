@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RinEnv } from "@openrin/server";
-import { CACHE_SCOPE_HEADER, D1_SKIP_BOOKMARK_HEADER } from "@openrin/server/cache-scope";
+import { D1_SKIP_BOOKMARK_HEADER } from "@openrin/server/d1-session";
 import {
   computeClientAssetsFingerprint,
   triggerDeployMirrorRefreshIfNeeded,
@@ -19,7 +19,6 @@ import {
   DEPLOY_NONCE_KEY,
   MANIFEST_KEY,
   MIRROR_DIRTY_KEY,
-  PROGRESS_KEY,
 } from "../mirror/types.ts";
 import { createPublicMirrorRoutes } from "../server/routes.ts";
 
@@ -55,7 +54,17 @@ function createMockMirrorEnv() {
   } as unknown as Queue<unknown>;
 
   const env = {
-    DB: { prepare: () => ({}), batch: async () => [] } as unknown as D1Database,
+    DB: {
+      prepare: () => ({
+        bind() {
+          return this;
+        },
+        first: async () => null,
+        all: async () => ({ results: [] }),
+        run: async () => ({ success: true, meta: { changes: 0 } }),
+      }),
+      batch: async () => [],
+    } as unknown as D1Database,
     SITE_BUCKET: bucket,
     TASK_QUEUE: queue,
     SITE_ORIGIN: "https://blog.example.com",
@@ -187,6 +196,13 @@ describe("client assets fingerprint & deploy refresh trigger", () => {
         if (url === "https://demo.openrin.org/api/v1/mirror/deploy-refresh" && method === "POST") {
           const headers = new Headers(init?.headers);
           lastRefreshNonce = headers.get(DEPLOY_NONCE_HEADER);
+          if (headers.get("X-Rin-Mirror-Bootstrap") === "1") {
+            r2Objects.delete(DEPLOY_NONCE_KEY);
+            return Response.json(
+              { ok: true, queued: false, skipped: "site-uninitialized" },
+              { status: 200 },
+            );
+          }
           if (refreshStatus >= 200 && refreshStatus < 300) {
             r2Objects.delete(DEPLOY_NONCE_KEY);
             return Response.json({ ok: true, queued: true }, { status: refreshStatus });
@@ -206,11 +222,12 @@ describe("client assets fingerprint & deploy refresh trigger", () => {
         retryDelaysMs: [0, 0],
       };
 
-      // 1. Uninitialized site: stores initial hash without triggering refresh
+      // 1. Uninitialized site: sends bootstrap check, worker reports site-uninitialized -> stores hash without refresh
       const r1 = await triggerDeployMirrorRefreshIfNeeded(base);
       expect(r1.action).toBe("skipped-uninitialized");
-      expect(lastRefreshNonce).toBeNull();
+      expect(lastRefreshNonce).toMatch(/^[0-9a-f]{64}$/);
       expect(JSON.parse(r2Objects.get(ASSETS_HASH_KEY)!).hash).toBe(r1.nextHash);
+      lastRefreshNonce = null;
 
       // 2. Manifest exists + hash unchanged: skips rebuild
       r2Objects.set(
@@ -288,10 +305,8 @@ describe("POST /v1/mirror/deploy-refresh", () => {
     );
     expect(res.status).toBe(202);
     expect(await res.json()).toEqual({ ok: true, queued: true });
-    expect(res.headers.get(CACHE_SCOPE_HEADER)).toBe("none");
     expect(res.headers.get(D1_SKIP_BOOKMARK_HEADER)).toBe("1");
     expect(stored.has(DEPLOY_NONCE_KEY)).toBe(false);
-    expect(stored.has(PROGRESS_KEY)).toBe(true);
     expect(queued).toHaveLength(1);
     expect(queued[0]).toMatchObject({
       type: "mirror:sync",
@@ -299,7 +314,7 @@ describe("POST /v1/mirror/deploy-refresh", () => {
         origin: "https://blog.example.com",
         pathname: "/api/v1/mirror/deploy-refresh",
         method: "POST",
-        cacheScopeHeader: "full",
+        scope: "full",
         trackProgress: true,
       },
     });
@@ -316,7 +331,6 @@ describe("POST /v1/mirror/deploy-refresh", () => {
       env,
     );
     expect(replayRes.status).toBe(401);
-    expect(replayRes.headers.get(CACHE_SCOPE_HEADER)).toBe("none");
     expect(replayRes.headers.get(D1_SKIP_BOOKMARK_HEADER)).toBe("1");
     expect(queued).toHaveLength(1);
   });
@@ -337,7 +351,6 @@ describe("POST /v1/mirror/deploy-refresh", () => {
       env,
     );
     expect(res.status).toBe(401);
-    expect(res.headers.get(CACHE_SCOPE_HEADER)).toBe("none");
     expect(res.headers.get(D1_SKIP_BOOKMARK_HEADER)).toBe("1");
     expect(stored.has(DEPLOY_NONCE_KEY)).toBe(false);
     expect(queued).toHaveLength(0);
@@ -359,7 +372,6 @@ describe("POST /v1/mirror/deploy-refresh", () => {
       env,
     );
     expect(res.status).toBe(401);
-    expect(res.headers.get(CACHE_SCOPE_HEADER)).toBe("none");
     expect(res.headers.get(D1_SKIP_BOOKMARK_HEADER)).toBe("1");
     expect(stored.has(DEPLOY_NONCE_KEY)).toBe(true);
     expect(queued).toHaveLength(0);
@@ -378,7 +390,6 @@ describe("POST /v1/mirror/deploy-refresh", () => {
       env,
     );
     expect(missingRes.status).toBe(401);
-    expect(missingRes.headers.get(CACHE_SCOPE_HEADER)).toBe("none");
     expect(missingRes.headers.get(D1_SKIP_BOOKMARK_HEADER)).toBe("1");
 
     const shortRes = await app.fetch(
@@ -390,5 +401,38 @@ describe("POST /v1/mirror/deploy-refresh", () => {
     );
     expect(shortRes.status).toBe(401);
     expect(queued).toHaveLength(0);
+  });
+
+  test("triggerDeployMirrorRefreshIfNeeded attaches AbortSignal.timeout to all outbound fetches", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rin-deploy-refresh-timeout-"));
+    try {
+      mkdirSync(join(dir, "assets"), { recursive: true });
+      writeFileSync(join(dir, "assets", "app.js"), "console.log(1);");
+      const seenSignals: Array<AbortSignal | undefined> = [];
+      const res = await triggerDeployMirrorRefreshIfNeeded({
+        clientDistDir: dir,
+        bucketName: "rin-site",
+        primaryDomain: "blog.example.com",
+        accountId: "acc",
+        apiToken: "tok",
+        retryDelaysMs: [],
+        fetchImpl: (async (url, init) => {
+          seenSignals.push(init?.signal ?? undefined);
+          const u = decodeURIComponent(String(url));
+          if (u.endsWith(`/objects/${MANIFEST_KEY}`)) {
+            return new Response(JSON.stringify({ keys: ["index.html"] }), { status: 200 });
+          }
+          if (u.endsWith(`/objects/${ASSETS_HASH_KEY}`)) {
+            return new Response(JSON.stringify({ hash: "old" }), { status: 200 });
+          }
+          return new Response("{}", { status: 200 });
+        }) as typeof fetch,
+      });
+      expect(res.action).toBe("refreshed");
+      expect(seenSignals.length).toBeGreaterThanOrEqual(4);
+      expect(seenSignals.every((s) => s instanceof AbortSignal)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

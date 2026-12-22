@@ -56,6 +56,11 @@ export const entriesAdmin = {
     staleRendersDone: "{{count}} 件の翻訳を再描画しました",
     staleRendersDoneWithErrors: "再描画完了：成功 {{completed}} 件、失敗 {{failed}} 件",
     staleRendersFailed: "再描画に失敗しました",
+    staleRendersQueued:
+      "バックグラウンドでの再描画を開始しました。タスクパネルで進捗を確認できます。",
+    taskCompile: "記事の Markdown をコンパイル",
+    taskAiTranslate: "AI 一括翻訳",
+    taskRerenderStale: "旧形式の記事を再描画",
   },
   adminEditor: {
     newEntry: "新規作成",
@@ -63,6 +68,7 @@ export const entriesAdmin = {
     viewEntry: "ページを見る",
     aiSummary: "AI 要約",
     summarizing: "生成中...",
+    saveDraft: "下書き保存",
     publish: "公開",
     slug: "Slug",
     slugPlaceholder: "空欄の場合は記事 ID を使用",
@@ -143,6 +149,8 @@ export const entriesAdmin = {
     translateApplied: "翻訳を統合して適用しました",
     translateSelectAtLeastOne: "翻訳先言語を1つ以上選択してください",
     translateSelectBlocksEmpty: "翻訳する段落を1つ以上選択してください",
+    embedNotFound: "埋め込みが見つからないか非公開です",
+    embedLoadFailed: "埋め込みプレビューの読み込みに失敗しました",
   },
   adminSettings: {
     entriesReadingSection: "表示と閲覧",

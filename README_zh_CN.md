@@ -111,7 +111,7 @@
 - **零服务器成本** — 原生运行在 **Cloudflare Workers**、**D1** 与 **Queues** 免费版（`max_batch_size: 1`，零 `waitUntil`），自动识别并保留 R2、Workers AI、KV、Images、邮件发送等控制台绑定。
 - **静态站级访问速度** — 开启 **静态页面加速**（`SITE_BUCKET`）后，公开文章、归档与订阅源直接从 R2 经 Cloudflare CDN 返回，消耗 **0 次 Worker 请求**；静态资源与后台 `/admin/` 走免费无限额 Workers Static Assets。
 - **完整写作与互动体验** — 分栏 Markdown 编辑器（提示框、Shiki 代码高亮、KaTeX 公式、Mermaid 图表、表格全屏查看）、模糊占位图、文章密码保护、可选历史版本回滚、嵌套评论、FTS5 全文搜索、动态随想、友情链接以及 RSS / Atom / JSON 订阅源。
-- **模块化插件与主题生态** — 内置 **9 个平台核心插件 + 14 个博客功能插件** 与默认经典主题，并支持按需安装 [Shiue 主题](https://github.com/openRin/theme-shiue)、[友链朋友圈](https://github.com/openRin/plugin-friend-circle)、[书影音墙](https://github.com/openRin/plugin-media-shelf)、[留言板与弹幕墙](https://github.com/openRin/plugin-guestbook)、[近况与装备清单](https://github.com/openRin/plugin-now)、[边缘博客名片](https://github.com/openRin/plugin-blog-cards)、[文章互动投票](https://github.com/openRin/plugin-polls)、[边缘短链](https://github.com/openRin/plugin-shortlinks)、[表情互动](https://github.com/openRin/plugin-reactions) 与 [管理员邮箱](https://github.com/openRin/plugin-mailbox) 等官方扩展。
+- **模块化插件与主题生态** — 内置 **9 个平台核心插件 + 14 个博客功能插件** 与默认经典主题，并支持按需安装 [Shiue 主题](https://github.com/openRin/theme-shiue)、[友链朋友圈](https://github.com/openRin/plugin-friend-circle)、[书影音墙](https://github.com/openRin/plugin-media-shelf)、[留言板与弹幕墙](https://github.com/openRin/plugin-guestbook)、[近况与装备清单](https://github.com/openRin/plugin-now)、[边缘博客名片](https://github.com/openRin/plugin-blog-cards)、[文章互动投票](https://github.com/openRin/plugin-polls)、[资源下载面板](https://github.com/openRin/plugin-downloads)、[产品展示与落地页](https://github.com/openRin/plugin-showcase)、[边缘短链](https://github.com/openRin/plugin-shortlinks)、[表情互动](https://github.com/openRin/plugin-reactions) 与 [管理员邮箱](https://github.com/openRin/plugin-mailbox) 等官方扩展。
 - **多语言与 AI 辅助** — 原生支持 `zh-CN`、`zh-TW`、`en`、`ja` 与优雅语言回退，内置基于 Workers AI 或兼容 OpenAI 接口的异步文章摘要与一键批量翻译。
 - **Agent 就绪（MCP）** — 内置个人访问令牌（`rin_pat_*`）与标准 Streamable HTTP MCP 端点（`/api/mcp`），可直连主流 AI 助手读写文章、管理动态、审核评论与查询统计。
 
@@ -125,7 +125,7 @@
 2. 在 **GitHub Actions → Secrets** 添加 `CLOUDFLARE_API_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`（按需设置 `RIN_VERSION` 或 `SITE_DOMAIN` 开启静态页面加速）。
 3. 运行 **Deploy** 工作流并访问 `/admin/setup` 完成初始化。
 
-> 从旧版 Rin v0.3.x（`legacy` 分支）升级？请查看 [Rin v0.3.x 迁移指南](https://docs.openrin.org/guide/migration-v0)。想在自有 VPS 上自托管？[`openRin/rin-template`](https://github.com/openRin/rin-template) 同样内置开箱即用的 Docker / Bun SQLite 运行模式。
+> 从旧版 Rin v0.3.x（`legacy` 分支）升级？请查看 [Rin v0.3.x 迁移指南](https://docs.openrin.org/guide/migration-v0)。想在自有 VPS 上自托管？请查看 [自托管与 Docker 部署](https://docs.openrin.org/guide/self-host)（基于 [`openRin/rin-template`](https://github.com/openRin/rin-template) 开箱即用）。
 
 ---
 
@@ -158,7 +158,7 @@ bun run dev
 
 - [官方文档首页](https://docs.openrin.org/)
 - [核心特性](https://docs.openrin.org/features)
-- [快速开始](https://docs.openrin.org/guide/quick-start) · [部署指南](https://docs.openrin.org/guide/deploy) · [用户手册](https://docs.openrin.org/guide/user-handbook)
+- [快速开始](https://docs.openrin.org/guide/quick-start) · [部署指南](https://docs.openrin.org/guide/deploy) · [自托管与 Docker 部署](https://docs.openrin.org/guide/self-host) · [用户手册](https://docs.openrin.org/guide/user-handbook)
 - [安装与管理插件](https://docs.openrin.org/guide/plugins) · [API 与 MCP](https://docs.openrin.org/guide/api-and-mcp)
 - [从 Rin v0.3.x 迁移](https://docs.openrin.org/guide/migration-v0)
 - [静态页面加速](https://docs.openrin.org/r2-mirror) · [架构说明](https://docs.openrin.org/architecture)

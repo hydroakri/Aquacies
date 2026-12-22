@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ThemeSettingValues } from "@openrin/contracts/lite";
 import { createTranslator, registerTranslations } from "@openrin/i18n";
@@ -9,12 +9,14 @@ import {
   resolveThemeSettings,
   type ThemeSiteViewModel,
 } from "@openrin/theme-sdk";
+import type { ExtendedNavItem } from "../components/ClassicNav.tsx";
 import { buildTocTree } from "../components/ClassicToc.tsx";
 import { isLongCoverlessSummary } from "../components/FeedCard.tsx";
 import { themeClassic } from "../index.ts";
 import { BODY_ENHANCE_SCRIPT, HEAD_THEME_SCRIPT } from "../scripts/enhance.ts";
+import { NAV_OVERFLOW_SOURCE } from "../scripts/nav-overflow.ts";
 import { themeClassicSettingsSchema } from "../settings.ts";
-import { resolveClassicPalette } from "../theme-color.ts";
+import { getContrastRatio, resolveClassicPalette } from "../theme-color.ts";
 
 registerTranslations("en", {
   search: { title: "Search", subtitle: "Full-text search" },
@@ -91,14 +93,35 @@ describe("@openrin/theme-classic settings and palette", () => {
     expect(invalid.feedCardVariant).toBe("default");
   });
 
-  test("resolves palette RGB and darkened hover/active shades safely", () => {
+  test("resolves palette RGB, hover/active shades, and WCAG AA accessible tokens safely", () => {
     const defaultPalette = resolveClassicPalette(undefined);
     expect(defaultPalette).toEqual({
       theme: "#fc466b",
       themeRgb: "252 70 107",
       hover: "#b0314b",
       active: "#972a40",
+      text: "#c81e51",
+      solid: "#c81e51",
+      solidForeground: "#ffffff",
+      darkText: "#ff8aa3",
+      darkSolid: "#ff7491",
+      darkThemeRgb: "255 116 145",
+      darkSolidForeground: "#171717",
+      darkHover: "#ff8aa3",
+      darkActive: "#ffa1b5",
     });
+    expect(getContrastRatio(defaultPalette.text, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    expect(getContrastRatio(defaultPalette.text, "#f5f5f5")).toBeGreaterThanOrEqual(4.5);
+    expect(
+      getContrastRatio(defaultPalette.solid, defaultPalette.solidForeground),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(getContrastRatio(defaultPalette.darkText, "#333333")).toBeGreaterThanOrEqual(4.5);
+    expect(
+      getContrastRatio(defaultPalette.darkSolid, defaultPalette.darkSolidForeground),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(
+      getContrastRatio(defaultPalette.darkHover, defaultPalette.darkSolidForeground),
+    ).toBeGreaterThanOrEqual(4.5);
 
     const invalidPalette = resolveClassicPalette("red; } body { display: none");
     expect(invalidPalette.theme).toBe("#fc466b");
@@ -107,6 +130,16 @@ describe("@openrin/theme-classic settings and palette", () => {
     expect(customPalette.themeRgb).toBe("100 100 100");
     expect(customPalette.hover).toBe("#464646");
     expect(customPalette.active).toBe("#3c3c3c");
+    expect(getContrastRatio(customPalette.text, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    expect(getContrastRatio(customPalette.darkText, "#333333")).toBeGreaterThanOrEqual(4.5);
+
+    // Extreme bright custom accent stays readable in both light and dark modes
+    const brightPalette = resolveClassicPalette("#fbbf24");
+    expect(getContrastRatio(brightPalette.text, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    expect(
+      getContrastRatio(brightPalette.solid, brightPalette.solidForeground),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(getContrastRatio(brightPalette.darkText, "#333333")).toBeGreaterThanOrEqual(4.5);
   });
 
   test("renders header variants (classic/compact, fixed/static/reveal) and Home/Entry accurately", async () => {
@@ -138,6 +171,21 @@ describe("@openrin/theme-classic settings and palette", () => {
     expect(compactHtml).toContain('data-behavior="reveal"');
     expect(compactHtml).toContain('class="classic-header-glow"');
     expect(compactHtml).toContain('class="classic-compact-desktop"');
+    expect(compactHtml).not.toContain('class="classic-brand-desc"');
+
+    const compactWithDescSite = createTestSite({
+      headerLayout: "compact",
+      showCompactDescription: true,
+    });
+    const compactWithDescHtml = await renderHtmlDocument(
+      themeClassic.pages.Home!({
+        model: { site: compactWithDescSite, entries: [], total: 0, page: 1, pageSize: 10 },
+        slots: {},
+        render,
+      }),
+    );
+    expect(compactWithDescHtml).toContain('class="classic-brand-desc"');
+    expect(compactWithDescHtml).toContain(compactWithDescSite.siteDescription);
 
     const editorialSite = createTestSite({ feedLayout: "masonry", feedCardVariant: "editorial" });
     const editorialHtml = await renderHtmlDocument(
@@ -255,18 +303,67 @@ describe("@openrin/theme-classic settings and palette", () => {
       }),
     );
     expect(plainFriendsHtml).toContain('data-slot="apply-btn"');
-    expect(plainFriendsHtml).not.toContain("classic-friend-notice");
+    expect(plainFriendsHtml).not.toContain("classic-friend-notice-trigger");
+    expect(plainFriendsHtml).not.toContain("classic-friend-notice-dialog");
 
     const noticeFriendsHtml = await renderHtmlDocument(
       themeClassic.pages.Friends!({
-        model: { site, friends: [], noticeHtml: "<p>Mutual links only.</p>" },
+        model: {
+          site,
+          friends: [
+            {
+              id: 1,
+              name: "Safe Friend",
+              description: "HTTPS site",
+              avatarUrl: "https://cdn.example/a.png",
+              siteUrl: "https://safe.example",
+              rssUrl: null,
+              status: "approved",
+              healthStatus: "healthy",
+              lastCheckedAt: null,
+              sortOrder: 0,
+              createdAt: "2026-12-15T00:00:00Z",
+            },
+            {
+              id: 2,
+              name: "Unsafe Friend",
+              description: "Bad scheme",
+              avatarUrl: "https://cdn.example/b.png",
+              siteUrl: "javascript:alert(1)",
+              rssUrl: null,
+              status: "approved",
+              healthStatus: "healthy",
+              lastCheckedAt: null,
+              sortOrder: 1,
+              createdAt: "2026-12-15T00:00:00Z",
+            },
+          ],
+          noticeHtml: "<p>Mutual links only.</p>",
+        },
         slots: { friendApply: <span data-slot="apply-btn" /> },
         render,
       }),
     );
-    expect(noticeFriendsHtml).toContain("classic-friend-notice");
+    expect(noticeFriendsHtml).toContain("classic-friend-notice-trigger");
+    expect(noticeFriendsHtml).toContain('data-classic-dialog-open="classic-friend-notice-dialog"');
+    expect(noticeFriendsHtml).toContain('aria-haspopup="dialog"');
+    expect(noticeFriendsHtml).toContain("<span>Guidelines</span>");
+    expect(noticeFriendsHtml).not.toContain("Apply for friend link");
+    expect(noticeFriendsHtml).toContain(
+      '<dialog id="classic-friend-notice-dialog" class="classic-friend-notice-dialog"',
+    );
     expect(noticeFriendsHtml).toContain("<p>Mutual links only.</p>");
     expect(noticeFriendsHtml).toContain('data-slot="apply-btn"');
+    // Notice dialog trigger and apply button stay in top header toolbar, never below the friend list
+    expect(noticeFriendsHtml.indexOf("classic-friend-notice-trigger")).toBeLessThan(
+      noticeFriendsHtml.indexOf("Safe Friend"),
+    );
+    expect(BODY_ENHANCE_SCRIPT).toContain("data-classic-dialog-open");
+    expect(BODY_ENHANCE_SCRIPT).toContain("showModal");
+    expect(() => new Function(BODY_ENHANCE_SCRIPT)).not.toThrow();
+    expect(noticeFriendsHtml).toContain('href="https://safe.example/"');
+    expect(noticeFriendsHtml).not.toContain("javascript:alert(1)");
+    expect(noticeFriendsHtml).toContain('<div class="classic-friend-card">');
 
     const searchHtml = await renderHtmlDocument(
       themeClassic.pages.Search!({
@@ -463,11 +560,11 @@ describe("@openrin/theme-classic settings and palette", () => {
         render,
       }),
     );
-    expect(entryHtml).toContain('class="classic-toc-item"');
+    expect(entryHtml).toContain('class="rin-toc-item"');
     expect(entryHtml).toContain('data-level="1"');
     expect(entryHtml).toContain('data-level="2"');
     expect(entryHtml).toContain('href="#child"');
-    expect(entryHtml).not.toContain("classic-toc-toggle");
+    expect(entryHtml).not.toContain("rin-toc-toggle");
   });
 
   test("renders flat aligned L1-L6 TOC links without toggle buttons or left borders", async () => {
@@ -532,10 +629,10 @@ describe("@openrin/theme-classic settings and palette", () => {
     const desktopSection = html.split('<aside class="classic-desktop-toc"')[1] ?? "";
     expect(desktopSection).toContain('data-rin-comments-toc-anchor=""');
     expect(desktopSection).toContain('data-rin-toc-list=""');
-    expect(desktopSection).toContain('class="classic-toc-item"');
-    expect(desktopSection).not.toContain("classic-toc-group");
-    expect(desktopSection).not.toContain("classic-toc-toggle");
-    expect(desktopSection).not.toContain("classic-toc-spacer-icon");
+    expect(desktopSection).toContain('class="rin-toc-item"');
+    expect(desktopSection).not.toContain("rin-toc-group");
+    expect(desktopSection).not.toContain("rin-toc-toggle");
+    expect(desktopSection).not.toContain("rin-toc-spacer-icon");
 
     const tocLess = readFileSync(new URL("../styles/_toc.less", import.meta.url), "utf-8");
     expect(tocLess).not.toContain("border-left");
@@ -1365,11 +1462,29 @@ describe("@openrin/theme-classic settings and palette", () => {
     expect(entryHtml).toContain('data-locale="en"');
     expect(entryHtml).toContain("Ask the author");
     expect(entryHtml).toContain('type="password"');
+    expect(entryHtml).toContain('data-rin-unlock-input=""');
+    expect(entryHtml).toContain('data-rin-unlock-toggle=""');
+    expect(entryHtml).toContain('aria-pressed="false"');
+    expect(entryHtml).toContain('class="classic-entry-lock-btn"');
+    expect(entryHtml).not.toContain("classic-pill-btn classic-entry-lock-btn");
     expect(entryHtml).not.toContain('name="password"');
     expect(entryHtml).toContain('id="rin-toc"');
     expect(entryHtml).toContain('data-rin-comments-toc-anchor=""');
     expect(entryHtml).toContain('data-rin-toc-list=""');
     expect(entryHtml).not.toContain('class="rin-prose classic-prose"');
+
+    const entryDetailLess = await Bun.file(
+      new URL("../styles/_entry-detail.less", import.meta.url),
+    ).text();
+    const lockBlock = entryDetailLess.match(/\.classic-entry-lock\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(lockBlock).toContain("background: var(--classic-surface);");
+    expect(lockBlock).toContain("max-width: 24rem;");
+    const iconBlock =
+      entryDetailLess.match(/\.classic-entry-lock-icon\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(iconBlock).not.toContain("var(--classic-theme)");
+    const formBlock =
+      entryDetailLess.match(/\.classic-entry-lock-form\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(formBlock).toContain("flex-direction: column;");
 
     const aiSite = { ...site, modules: { ...site.modules, "ai-summary": true } };
     const aiProtectedHtml = await renderHtmlDocument(
@@ -1392,10 +1507,10 @@ describe("@openrin/theme-classic settings and palette", () => {
         render: { origin: "https://rin.example", pathname: "/post/secret-notes" },
       }),
     );
-    expect(aiProtectedHtml).toContain('data-rin-ai-summary=""');
-    expect(aiProtectedHtml).toContain('data-rin-ai-summary-body=""');
+    expect(aiProtectedHtml).not.toContain("classic-ai-summary");
+    expect(aiProtectedHtml).not.toContain("data-rin-ai-summary");
 
-    const aiNormalHtml = await renderHtmlDocument(
+    const aiSlottedHtml = await renderHtmlDocument(
       themeClassic.pages.Entry!({
         model: {
           site: aiSite,
@@ -1413,12 +1528,20 @@ describe("@openrin/theme-classic settings and palette", () => {
           stats: { entryId: 77, pv: 0, uv: 0 },
           comments: [],
         },
-        slots: {},
+        slots: {
+          beforeContent: (
+            <aside class="rin-ai-summary">
+              <p class="rin-ai-summary-body" data-rin-ai-summary-body="">
+                Short summary.
+              </p>
+            </aside>
+          ),
+        },
         render: { origin: "https://rin.example", pathname: "/post/secret-notes" },
       }),
     );
-    expect(aiNormalHtml).toContain('data-rin-ai-summary-body=""');
-    expect(aiNormalHtml).toContain("Short summary.");
+    expect(aiSlottedHtml).toContain('data-rin-ai-summary-body=""');
+    expect(aiSlottedHtml).toContain("Short summary.");
 
     const pagesLess = readFileSync(new URL("../styles/_pages.less", import.meta.url), "utf-8");
     expect(pagesLess).toContain(".classic-entry-article > .rin-prose");
@@ -1456,12 +1579,44 @@ describe("@openrin/theme-classic settings and palette", () => {
     const tocLess = readFileSync(new URL("../styles/_toc.less", import.meta.url), "utf-8");
     expect(tocLess).toContain("top: var(--classic-sticky-top, 5rem);");
     expect(tocLess).not.toContain("top: 5.5rem;");
+    expect(tocLess).toContain(
+      "max-height: calc(100dvh - var(--classic-sticky-top, 5rem) - 1.5rem);",
+    );
+    expect(tocLess).toContain("display: flex;");
+    expect(tocLess).toContain("flex-direction: column;");
+    expect(tocLess).toContain("flex-shrink: 0;");
+    expect(tocLess).toContain("flex: 0 1 auto;");
+    expect(tocLess).toContain("min-height: 0;");
+    expect(tocLess).not.toContain(
+      "max-height: calc(100vh - var(--classic-sticky-top, 5rem) - 4.75rem);",
+    );
 
     const layoutMiscLess = readFileSync(
       new URL("../styles/_layout-misc.less", import.meta.url),
       "utf-8",
     );
     expect(layoutMiscLess).toContain("--rin-slot-sidebar-top: var(--classic-sticky-top, 5rem);");
+  });
+
+  test("aligns non-Shiki code block colors with Shiki github-light/dark tokens", () => {
+    const tokensLess = readFileSync(
+      new URL("../styles/_tokens-base.less", import.meta.url),
+      "utf-8",
+    );
+    expect(tokensLess).toContain("--rin-code-bg: #ffffff;");
+    expect(tokensLess).toContain("--rin-code-fg: #24292e;");
+    expect(tokensLess).toContain("--rin-code-bg: #24292e;");
+    expect(tokensLess).toContain("--rin-code-fg: #e1e4e8;");
+
+    const pagesLess = readFileSync(new URL("../styles/_pages.less", import.meta.url), "utf-8");
+    const preMatch = pagesLess.match(/pre:not\(\.shiki\)\s*\{([^}]*)\}/);
+    expect(preMatch).not.toBeNull();
+    expect(preMatch?.[1]).toContain("color: var(--rin-code-fg);");
+    expect(preMatch?.[1]).toContain("background-color: var(--rin-code-bg);");
+    expect(preMatch?.[1]).not.toContain("var(--classic-surface-muted)");
+    expect(pagesLess).toMatch(
+      /:not\(pre\)\s*>\s*code\s*\{[^}]*background-color:\s*var\(--classic-surface-muted\);/,
+    );
   });
 
   test("renders compact wrapping tags pill cloud in a clean white card", async () => {
@@ -1679,10 +1834,10 @@ describe("@openrin/theme-classic settings and palette", () => {
       "utf-8",
     );
     expect(tokensLess).toMatch(
-      /:where\(html\.theme-classic\)\s*\{[^}]*--classic-theme:\s*#fc466b;[^}]*--classic-theme-rgb:\s*252 70 107;/,
+      /:where\(html\.theme-classic\)\s*\{[^}]*--classic-theme:\s*#fc466b;[^}]*--classic-theme-rgb:\s*252 70 107;[^}]*--rin-accent-text:\s*#c81e51;[^}]*--rin-accent-solid:\s*#c81e51;/,
     );
     expect(tokensLess).toMatch(
-      /:where\(html\.theme-classic\.dark\),\s*:where\(html\.theme-classic\[data-color-mode="dark"\]\)\s*\{[^}]*--classic-theme:\s*#ff7491;[^}]*--classic-theme-rgb:\s*255 116 145;/,
+      /:where\(html\.theme-classic\.dark\),\s*:where\(html\.theme-classic\[data-color-mode="dark"\]\)\s*\{[^}]*--classic-theme:\s*#ff7491;[^}]*--classic-theme-rgb:\s*255 116 145;[^}]*--classic-theme-hover:\s*#ff8aa3;[^}]*--rin-accent-text:\s*#ff8aa3;[^}]*--rin-accent-solid:\s*#ff7491;/,
     );
     // Ensure high-specificity html.theme-classic / &.dark blocks do not override custom accentColor.
     const darkBlock = tokensLess.match(/&\.dark,\s*&\[data-color-mode="dark"\]\s*\{([^}]*)\}/);
@@ -1691,6 +1846,7 @@ describe("@openrin/theme-classic settings and palette", () => {
     expect(darkBlock?.[1]).not.toContain("--classic-theme-rgb:");
     expect(darkBlock?.[1]).toContain("--rin-accent-foreground: #171717;");
 
+    const customPalette = resolveClassicPalette("#336699");
     const customSite = createTestSite({ accentColor: "#336699" });
     const html = await renderHtmlDocument(
       themeClassic.Layout({
@@ -1700,5 +1856,193 @@ describe("@openrin/theme-classic settings and palette", () => {
       }),
     );
     expect(html).toContain("html.theme-classic { --classic-theme: #336699;");
+    expect(html).toContain("--rin-accent-text:");
+    expect(html).toContain('html.theme-classic.dark, html.theme-classic[data-color-mode="dark"]');
+    expect(html).toContain(
+      `--classic-theme: ${customPalette.darkSolid}; --classic-theme-rgb: ${customPalette.darkThemeRgb};`,
+    );
+  });
+
+  test("renders multi-level groups, fold divider items, active propagation, and mobile collapsible groups", async () => {
+    const navItems: ExtendedNavItem[] = [
+      { label: "Home", href: "/", active: false },
+      {
+        label: "Explore",
+        href: "/explore",
+        children: [
+          { label: "Tags", href: "/tags", active: true },
+          { label: "Archive", href: "/archive" },
+        ],
+      },
+      {
+        label: "GitHub",
+        href: "https://github.com/openRin/Rin",
+        external: true,
+        iconSvg: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>',
+        iconOnly: true,
+      },
+      { label: "Friends", href: "/friends", folded: true },
+      {
+        label: "More Stuff",
+        href: "/more",
+        folded: true,
+        children: [
+          { label: "Moments", href: "/moments", active: true },
+          { label: "About", href: "/post/about" },
+        ],
+      },
+    ];
+
+    for (const headerLayout of ["classic", "compact"] as const) {
+      const site = { ...createTestSite({ headerLayout }), navItems };
+      const html = await renderHtmlDocument(
+        themeClassic.Layout({
+          site,
+          render: { origin: "https://rin.example", pathname: "/tags" },
+        }),
+      );
+
+      const expectedVariant = headerLayout === "compact" ? "compact" : "pill";
+      const desktopNavRe =
+        headerLayout === "classic"
+          ? /<nav class="classic-nav-pill[^"]*"[\s\S]*?<\/nav>/
+          : /<nav class="classic-nav-compact[^"]*"[\s\S]*?<\/nav>/;
+      const desktopNav = html.match(desktopNavRe)?.[0] ?? "";
+      expect(desktopNav).toContain('data-rin-nav-overflow=""');
+      expect(desktopNav).toContain(`data-nav-variant="${expectedVariant}"`);
+      expect(desktopNav).toContain('data-rin-nav-group=""');
+      expect(desktopNav).toContain('data-active="true"');
+      // WAI-ARIA Disclosure pattern: aria-expanded + aria-controls without menu/menuitem roles
+      expect(desktopNav).toContain('aria-expanded="false"');
+      expect(desktopNav).toContain(`aria-controls="classic-nav-${expectedVariant}-group-1"`);
+      expect(desktopNav).toContain(`id="classic-nav-${expectedVariant}-group-1"`);
+      expect(desktopNav).toContain(`aria-controls="classic-nav-${expectedVariant}-more"`);
+      expect(desktopNav).toContain(`id="classic-nav-${expectedVariant}-more"`);
+      expect(desktopNav).not.toContain('aria-haspopup="menu"');
+      expect(desktopNav).not.toContain('role="menu"');
+      expect(desktopNav).not.toContain('role="menuitem"');
+      expect(desktopNav).toContain('data-rin-nav-more=""');
+      expect(desktopNav).toContain('data-has-active="true"');
+      expect(desktopNav).toContain('data-rin-nav-auto-slot=""');
+      expect(desktopNav).toContain('class="classic-nav-folded-slot"');
+      expect(desktopNav).toContain('<div class="classic-nav-menu-heading">More Stuff</div>');
+      expect(desktopNav).toContain('href="/friends"');
+      expect(desktopNav).toContain('href="/moments"');
+      expect(desktopNav).toContain('href="/post/about"');
+      expect(desktopNav).toContain(">More<");
+      // Folded group heading should not be wrapped in nested dropdown menu inside More
+      expect(desktopNav.match(/data-rin-nav-group=""/g)).toHaveLength(1);
+
+      const mobileMenu =
+        html.match(
+          /<section id="classic-[^"]+-mobile-menu" class="classic-mobile-menu[^"]*"[\s\S]*?<\/section>/,
+        )?.[0] ?? "";
+      // Mobile menu renders BOTH pinned and folded items with collapsible <details> groups
+      expect(mobileMenu).toContain('href="/"');
+      expect(mobileMenu).toContain('href="/friends"');
+      expect(mobileMenu).toContain('href="/moments"');
+      expect(mobileMenu).toContain('href="/post/about"');
+      expect(mobileMenu).toContain('<details class="classic-mobile-group" open>');
+      expect(mobileMenu).toContain("classic-mobile-group-summary");
+      expect(mobileMenu).toContain("classic-mobile-link is-nested");
+    }
+
+    // Without folded items, More wrapper starts hidden
+    const noFoldSite = {
+      ...createTestSite({ headerLayout: "classic" }),
+      navItems: [{ label: "Home", href: "/", active: true }],
+    };
+    const noFoldHtml = await renderHtmlDocument(
+      themeClassic.Layout({
+        site: noFoldSite,
+        render: { origin: "https://rin.example", pathname: "/" },
+      }),
+    );
+    expect(noFoldHtml).toContain('data-rin-nav-more="" hidden>');
+    expect(noFoldHtml).not.toContain('class="classic-nav-folded-slot"');
+
+    // Styles obey zero left-border rule, unhide SR labels in menus, and enforce disclosure UX polish
+    const navLess = [
+      readFileSync(new URL("../styles/_header-nav.less", import.meta.url), "utf-8"),
+      readFileSync(new URL("../styles/_nav-dropdown.less", import.meta.url), "utf-8"),
+      readFileSync(new URL("../styles/_layout-misc.less", import.meta.url), "utf-8"),
+    ].join("\n");
+    expect(navLess).not.toMatch(/border-left|border-inline-start/);
+    expect(navLess).toContain(".classic-compact-desktop > .classic-brand");
+    expect(navLess).toContain("max-width: 40%;");
+    expect(navLess).toContain(".classic-compact-desktop > .classic-header-right");
+    expect(navLess).toContain("flex: 1 1 auto;");
+    expect(navLess).toContain("flex-wrap: nowrap;");
+    expect(navLess).toContain("max-height: 70vh;");
+    expect(navLess).toContain("z-index: 65;");
+    expect(navLess).toContain('&[aria-expanded="true"]::after');
+    expect(navLess).toContain("overflow-x: hidden;");
+    expect(navLess).toContain("white-space: normal;");
+    expect(navLess).toContain("max-height: calc(100dvh - 5.5rem);");
+    expect(navLess).toContain("prefers-reduced-motion: reduce");
+    expect(navLess).toContain(".rin-nav-label-sr");
+
+    // Unused awayHeading label is removed from labels.ts
+    const labelsSource = readFileSync(new URL("../labels.ts", import.meta.url), "utf-8");
+    expect(labelsSource).not.toContain("awayHeading");
+
+    // Inline script compiles cleanly, implements disclosure focus/viewport handling, and avoids innerHTML
+    expect(() => new Function(NAV_OVERFLOW_SOURCE)).not.toThrow();
+    expect(() => new Function(BODY_ENHANCE_SCRIPT)).not.toThrow();
+    expect(NAV_OVERFLOW_SOURCE).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
+    expect(NAV_OVERFLOW_SOURCE).not.toContain('setAttribute("role","menuitem")');
+    expect(NAV_OVERFLOW_SOURCE).toContain("focusin");
+    expect(NAV_OVERFLOW_SOURCE).toContain("focusout");
+    expect(NAV_OVERFLOW_SOURCE).toContain("returnBtn.focus()");
+    expect(NAV_OVERFLOW_SOURCE).toContain("clampMenu");
+    expect(BODY_ENHANCE_SCRIPT).toContain("data-rin-nav-overflow");
+    expect(BODY_ENHANCE_SCRIPT).toContain("data-rin-nav-auto-slot");
+  });
+
+  test("guards against white/inverted dark-mode shadows and hardcoded rgb box-shadows", () => {
+    const stylesDir = resolve(import.meta.dir, "../styles");
+    for (const file of readdirSync(stylesDir)) {
+      if (!file.endsWith(".less")) continue;
+      const content = readFileSync(resolve(stylesDir, file), "utf8");
+      for (const match of content.matchAll(/box-shadow\s*:\s*([^;]+);/gi)) {
+        const val = match[1] ?? "";
+        expect(val).not.toContain("--classic-border-rgb");
+        if (file !== "_tokens-base.less") {
+          expect(val).not.toMatch(/rgba?\(/i);
+        }
+      }
+    }
+
+    const tokensLess = readFileSync(resolve(stylesDir, "_tokens-base.less"), "utf8");
+    const darkBlock =
+      tokensLess.match(/&\.dark,\s*&\[data-color-mode="dark"\]\s*\{([\s\S]*?)\n {2}\}/)?.[1] ?? "";
+    const requiredDarkTokens = [
+      "--classic-shadow-sm",
+      "--classic-shadow-md",
+      "--classic-shadow-elevated",
+      "--classic-shadow-pill",
+      "--classic-shadow-editorial",
+      "--classic-shadow-editorial-hover",
+      "--classic-focus-ring",
+    ];
+    for (const token of requiredDarkTokens) {
+      expect(darkBlock).toContain(`${token}:`);
+    }
+    for (const match of darkBlock.matchAll(/--classic-shadow-[a-z-]+\s*:\s*([^;]+);/gi)) {
+      expect(match[1] ?? "").not.toContain("255 255 255");
+    }
+  });
+
+  test("wraps global :focus-visible in :where() and suppresses double focus outlines on inputs", () => {
+    const stylesDir = resolve(import.meta.dir, "../styles");
+    const tokensLess = readFileSync(resolve(stylesDir, "_tokens-base.less"), "utf8");
+    expect(tokensLess).toContain(":where(html.theme-classic) :where(:focus-visible)");
+    expect(tokensLess).not.toMatch(/^html\.theme-classic\s+:focus-visible\s*\{/m);
+    expect(tokensLess).toContain("@media (forced-colors: active)");
+
+    const entryLess = readFileSync(resolve(stylesDir, "_entry-detail.less"), "utf8");
+    expect(entryLess).toContain("rgb(var(--classic-border-rgb) / 0.42)");
+    expect(entryLess).toMatch(/&:focus,\s*&:focus-visible\s*\{[^}]*outline:\s*none;/);
+    expect(entryLess).toContain("@media (max-width: 640px), (pointer: coarse)");
   });
 });

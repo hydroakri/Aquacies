@@ -1,3 +1,4 @@
+export * from "./entries/entry-embeds.ts";
 export * from "./entries/entry-fts.ts";
 export * from "./entries/entry-tags.ts";
 export * from "./events.ts";
@@ -11,3 +12,4 @@ export * from "./i18n/index.ts";
 export * from "./permalink.ts";
 export * from "./rbac.ts";
 export * from "./tables.ts";
+export * from "./url.ts";

@@ -1,9 +1,9 @@
 import type { R2CacheConfig } from "@openrin/contracts";
 import type { RinEnv } from "@openrin/server";
+import type { PageInputDepsEntry } from "@openrin/server/input-provenance";
 
 export const MANIFEST_KEY = "_rin_mirror_manifest.json";
 export const SUMMARY_KEY = "_rin_mirror_summary.json";
-export const PROGRESS_KEY = "_rin_mirror_progress.json";
 export const MIRROR_DIRTY_KEY = "_rin_mirror_dirty.json";
 export const DEPLOY_NONCE_KEY = "_rin_mirror_deploy_nonce.json";
 export const ASSETS_HASH_KEY = "_rin_mirror_assets_hash.json";
@@ -11,6 +11,10 @@ export const DEPLOY_NONCE_HEADER = "X-Rin-Deploy-Nonce";
 export const JOB_PLAN_PREFIX = "_rin_mirror_job_";
 export const MIRROR_BATCH_SIZE = 6;
 export const CONCURRENCY = 4;
+export const MIRROR_DEBOUNCE_FULL_SECONDS = 20;
+export const MIRROR_DEBOUNCE_TAIL_SECONDS = 20;
+export const MIRROR_DEBOUNCE_PLUGIN_SECONDS = 15;
+export const MIRROR_DEBOUNCE_DEPS_SECONDS = 5;
 export const PUBLISHED_SQL =
   "status = 'published' AND (published_at IS NULL OR published_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
 
@@ -52,16 +56,31 @@ export interface MirrorSyncResult {
 }
 
 export interface MirrorMutationHint {
-  scope: "none" | "entry" | "comment" | "moments" | "friends" | "plugin" | "full";
+  scope:
+    | "none"
+    | "entry"
+    | "comment"
+    | "moments"
+    | "friends"
+    | "plugin"
+    | "embed"
+    | "full"
+    | "deps";
+  tier?: "hot" | "tail" | "full";
   entryId?: number;
   entryIds?: number[];
   pluginId?: string;
+  embedType?: string;
+  embedKey?: string;
+  paths?: string[];
+  structuralTables?: string[];
 }
 
 export interface MirrorManifest {
   epoch: number;
   keys: string[];
   entryKeys: Record<string, string[]>;
+  entryTags?: Record<string, string[]>;
   pluginKeys?: Record<string, string[]>;
   hashes?: Record<string, string>;
 }
@@ -96,13 +115,17 @@ export interface MirrorJobPlan {
   keysToDelete: string[];
   writtenKeys: string[];
   baseKeys: string[];
+  prevKeys?: string[];
   entryKeys: Record<string, string[]>;
+  entryTags?: Record<string, string[]>;
   pluginKeys?: Record<string, string[]>;
   prevHashes?: Record<string, string>;
   r2Cache?: R2CacheConfig;
   totalChunks?: number;
   totalPaths?: number;
   initialWrittenCount?: number;
+  taskJobId?: string;
+  taskGeneration?: number;
 }
 
 export interface MirrorChunkReceipt {
@@ -111,6 +134,7 @@ export interface MirrorChunkReceipt {
   unchangedKeys?: string[];
   failedKeys?: string[];
   hashes?: Record<string, string>;
+  depEntries?: PageInputDepsEntry[];
   processed: number;
 }
 
@@ -128,4 +152,6 @@ export interface MirrorRenderBatchPayload {
   offset?: number;
   d1Bookmark?: string;
   trackProgress?: boolean;
+  taskJobId?: string;
+  taskGeneration?: number;
 }

@@ -13,8 +13,9 @@ import {
 } from "@openrin/ui";
 import { Check, FileText } from "lucide-vue-next";
 import { computed } from "vue";
+import { RouterLink } from "vue-router";
 import { formatDateTimeInTz } from "../lib/format-time.ts";
-import { entryPublicHref as buildEntryHref, resolveBrowserTimeZone } from "./helpers.ts";
+import { resolveBrowserTimeZone } from "./helpers.ts";
 
 const props = defineProps<{
   comment: AdminCommentDTO;
@@ -36,10 +37,6 @@ const emit = defineEmits<{
 const { t } = useAdminI18n();
 
 const activeTimeZone = computed(() => resolveBrowserTimeZone(props.timezone));
-
-const entryPublicHref = computed(() =>
-  buildEntryHref(props.comment.entrySlug, props.comment.entryType),
-);
 </script>
 
 <template>
@@ -66,22 +63,22 @@ const entryPublicHref = computed(() =>
             <span class="rin-text" data-weight="semibold">{{ comment.authorName }}</span>
             <span v-if="comment.guestEmail" class="rin-text" data-tone="muted">({{ comment.guestEmail }})</span>
             <RinBadge
-              :tone="comment.status === 'approved' ? 'success' : comment.status === 'pending' ? 'warning' : 'muted'"
+              v-if="comment.status !== 'approved'"
+              variant="dot"
+              :tone="comment.status === 'pending' ? 'warning' : 'muted'"
             >
               {{ statusLabel(comment.status) }}
             </RinBadge>
-            <a
-              v-if="selectedEntryId === null && comment.entrySlug"
-              :href="entryPublicHref"
-              target="_blank"
-              rel="noopener noreferrer"
+            <RouterLink
+              v-if="selectedEntryId === null && comment.entryId"
+              :to="{ path: '/comments', query: { entryId: String(comment.entryId) } }"
               class="admin-comment-entry-link"
-              :title="t('adminComments.viewEntry')"
+              :title="t('adminComments.viewEntryComments')"
               @click.stop
             >
               <FileText :size="12" />
               <span>{{ t("adminComments.onEntry", { title: comment.entryTitle }) }}</span>
-            </a>
+            </RouterLink>
           </RinRow>
           <p class="rin-text" data-size="sm" style="white-space: pre-wrap; word-break: break-word;">
             {{ comment.content }}

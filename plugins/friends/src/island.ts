@@ -18,6 +18,9 @@ export async function mountFriendApplyIsland(
   let submitting = false;
   let turnstileToken = "";
 
+  const field = (label: string, input: HTMLInputElement) =>
+    el("label", { class: "rin-field" }, el("span", { class: "rin-field-label" }, label), input);
+
   const nameInput = el("input", {
     class: "rin-input",
     required: true,
@@ -27,6 +30,7 @@ export async function mountFriendApplyIsland(
     type: "url",
     class: "rin-input",
     required: true,
+    autocomplete: "url",
     placeholder: t("friends.siteUrlLabel"),
   });
   const descInput = el("input", {
@@ -135,9 +139,14 @@ export async function mountFriendApplyIsland(
     el(
       "div",
       { class: "rin-column", dataset: { gap: "3" } },
-      el("div", { class: "rin-grid", dataset: { cols: "2", gap: "3" } }, nameInput, siteUrlInput),
+      el(
+        "div",
+        { class: "rin-grid", dataset: { cols: "2", gap: "3" } },
+        field(t("friends.nameLabel"), nameInput),
+        field(t("friends.siteUrlLabel"), siteUrlInput),
+      ),
       avatarUpload.element,
-      descInput,
+      field(t("friends.descLabel"), descInput),
       turnstileSlot,
       el("div", { class: "rin-row", dataset: { gap: "2", justify: "end" } }, cancelBtn, submitBtn),
     ),
@@ -152,7 +161,7 @@ export async function mountFriendApplyIsland(
     },
   });
 
-  const triggerBtn = actionBtn("secondary", t("friends.applyToggle"), {
+  const triggerBtn = actionBtn("primary", t("friends.applyToggle"), {
     type: "button",
     onClick: () => dialog.open(),
   });

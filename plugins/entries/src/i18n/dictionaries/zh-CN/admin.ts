@@ -53,6 +53,10 @@ export const entriesAdmin = {
     staleRendersDone: "已重新渲染 {{count}} 篇内容",
     staleRendersDoneWithErrors: "重新渲染完成：成功 {{completed}}，失败 {{failed}}",
     staleRendersFailed: "重新渲染失败",
+    staleRendersQueued: "已启动后台重新渲染，可在任务浮层中查看进度。",
+    taskCompile: "编译文章 Markdown",
+    taskAiTranslate: "AI 批量翻译文章",
+    taskRerenderStale: "后台重新渲染旧版文章",
   },
   adminEditor: {
     newEntry: "新建内容",
@@ -60,6 +64,7 @@ export const entriesAdmin = {
     viewEntry: "查看页面",
     aiSummary: "AI 摘要",
     summarizing: "生成中...",
+    saveDraft: "保存草稿",
     publish: "发布",
     slug: "Slug",
     slugPlaceholder: "留空默认使用文章 ID",
@@ -140,6 +145,8 @@ export const entriesAdmin = {
     translateApplied: "已合并并应用译文",
     translateSelectAtLeastOne: "请至少选择一个目标语言",
     translateSelectBlocksEmpty: "请至少选择一个要翻译的段落",
+    embedNotFound: "嵌入内容不存在或已隐藏",
+    embedLoadFailed: "嵌入预览加载失败",
   },
   adminSettings: {
     entriesReadingSection: "展示与阅读",

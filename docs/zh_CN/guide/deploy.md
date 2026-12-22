@@ -3,7 +3,7 @@
 [`openRin/rin-template`](https://github.com/openRin/rin-template) 是 Rin 面向用户的**唯一官方安装与部署方式**。你的仓库仅保留轻量配置与 `@openrin/preset-blog` 依赖，无需维护庞大的上游源码即可随发布频道自动升级。
 
 > [!TIP]
-> 首次部署建议直接使用 [快速开始](./quick-start.md) 中的交互式向导，可一键预填 Cloudflare API Token 权限并生成配置链接。如果你要从旧版 Rin v0.3.x 升级，请查看 [从 Rin v0.3.x 迁移](./migration-v0.md)。
+> 首次部署建议直接使用 [快速开始](./quick-start.md) 中的交互式向导，可一键预填 Cloudflare API Token 权限并生成配置链接。想在自有 VPS 上使用 Docker 或 Bun 自托管，请查看 [自托管与 Docker 部署](./self-host.md)；如果你要从旧版 Rin v0.3.x 升级，请查看 [从 Rin v0.3.x 迁移](./migration-v0.md)。
 
 ## 使用官方模板部署
 
@@ -69,9 +69,7 @@ SITE_DOMAIN=blog.example.com bun run deploy
 
 | `RIN_VERSION` 取值 | 发布频道 | 适用场景 |
 | :--- | :--- | :--- |
-| `release`（或 `latest`） | 正式稳定版（npm） | 生产博客站点（默认推荐） |
-| `rc` | 候选发布版（npm） | 正式发布前的最终验证 |
-| `alpha` | 预览版（npm） | 抢先体验 `release/*` 分支新特性 |
+| `release`（或 `latest`） | 正式稳定版（npm） | 生产博客站点（默认推荐；历史 `rc`、`alpha` 已合并至此并单调同步） |
 | `nightly` | 每日构建版（npm） | 每天 UTC 01:30 自动构建快照（无非文档变更时自动跳过） |
 | `dev` | 源码开发版（`main`） | 由 CI 直接从 `main` 分支源码构建，不发布到 npm，供贡献者尝鲜 |
 | `1.0.0`（示例） | 锁定精确 semver 版本 | 需要完全冻结依赖版本时使用 |

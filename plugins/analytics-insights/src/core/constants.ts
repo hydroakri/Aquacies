@@ -12,8 +12,12 @@ export const DIMENSION = {
   PAGE: 1,
   REGION: 2,
   IP: 3,
+  REFERER: 4,
 } as const;
 export type DimensionCode = (typeof DIMENSION)[keyof typeof DIMENSION];
+
+export const DIRECT_REFERER_KEY = "direct";
+export const INTERNAL_REFERER_KEY = "internal";
 
 export const METRIC = {
   VISIT: 0,
@@ -37,6 +41,7 @@ export const GRANULARITY_SECONDS: Record<Exclude<AnalyticsGranularity, "auto">, 
 export const GROUP_BY_DIMENSION: Record<AnalyticsGroupBy, DimensionCode> = {
   metric: DIMENSION.TOTAL,
   page: DIMENSION.PAGE,
+  referer: DIMENSION.REFERER,
   region: DIMENSION.REGION,
   ip: DIMENSION.IP,
 };
@@ -58,8 +63,27 @@ export const MAX_QUERY_BUCKETS = 366;
 export const MAX_SERIES_PER_CHART = 24;
 export const ESTIMATED_BYTES_PER_ROW = 48;
 
-export const OPPORTUNISTIC_CHECK_INTERVAL_MS = 3_600_000;
-export const COMPACT_MIN_INTERVAL_SEC = 6 * 3600;
+export const MAX_RECENT_RAW_EVENTS = 500;
+export const RETENTION_RAW_SEC = 7 * 86400;
+export const COMPACT_EVENTS_BATCH_LIMIT = 5_000;
+export const COMPACT_LEGACY_BATCH_LIMIT = 5_000;
+export const COMPACT_LOCK_KEY = "analytics.insights.compact_lock";
+export const COMPACT_LOCK_TTL_MS = 60_000;
+
+export function computeRetentionCutoffs(nowSec: number): {
+  cutoff5m: number;
+  cutoff1h: number;
+  cutoff1d: number;
+} {
+  return {
+    cutoff5m: floorToStep(nowSec - RETENTION_5M_SEC, TIER_STEP[TIER.HOURLY_1H]),
+    cutoff1h: floorToStep(nowSec - RETENTION_1H_SEC, TIER_STEP[TIER.DAILY_1D]),
+    cutoff1d: floorToStep(nowSec - RETENTION_1D_SEC, TIER_STEP[TIER.DAILY_1D]),
+  };
+}
+
+export const OPPORTUNISTIC_CHECK_INTERVAL_MS = 1_800_000;
+export const COMPACT_MIN_INTERVAL_SEC = 3_600;
 
 export interface AnalyticsCompactionTierCounts {
   fine5m: number;
@@ -71,6 +95,12 @@ export interface AnalyticsCompactionState {
   lastCompactedAt: string | null;
   lastPrunedRows: number;
   tierCounts?: AnalyticsCompactionTierCounts;
+  compactedUpToId?: number;
+  legacyMigrated?: boolean;
+  storageBytes?: number;
+  dictEntries?: number;
+  rawEvents?: number;
+  legacyRows?: number;
 }
 
 export function floorToStep(timestampSec: number, stepSeconds: number): number {

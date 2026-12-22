@@ -29,15 +29,16 @@ function fillToc(listEl: HTMLElement, toc: readonly TocItem[]): void {
   const frag = document.createDocumentFragment();
   for (const item of toc) {
     const lv = String(Math.min(6, Math.max(1, item.depth - min + 1)));
-    const li = mk("li", "classic-toc-item");
+    const li = mk("li", "rin-toc-item");
     li.dataset.level = lv;
     li.dataset.depth = String(item.depth);
-    const row = mk("div", "classic-toc-row");
-    const sp = mk("span", "classic-toc-spacer-icon");
+    const row = mk("div", "rin-toc-row");
+    const sp = mk("span", "rin-toc-spacer-icon");
     sp.setAttribute("aria-hidden", "true");
-    const a = mk("a", "classic-toc-link") as HTMLAnchorElement;
+    const a = mk("a", "rin-toc-link") as HTMLAnchorElement;
     a.href = `#${item.id}`;
     a.dataset.level = lv;
+    a.dataset.rinTocLink = "";
     a.title = a.textContent = item.text;
     row.appendChild(sp);
     row.appendChild(a);
@@ -63,6 +64,7 @@ function applyUnlocked(box: HTMLElement, slug: string, data: UnlockEntryResponse
   const prose = mk("div", "rin-prose");
   prose.style.marginTop = "1rem";
   prose.dataset.rinUnlocked = "1";
+  // allow-guard:no-island-inner-html: server-sanitized unlocked entry HTML
   prose.innerHTML = html;
   box.replaceWith(prose);
 
@@ -156,7 +158,11 @@ export async function mountEntryUnlockIsland(
   };
 
   const form = q<HTMLFormElement>("[data-rin-unlock-form]", box);
-  const input = form && q<HTMLInputElement>('input[type="password"]', form);
+  const input =
+    form &&
+    (q<HTMLInputElement>("[data-rin-unlock-input]", form) ??
+      q<HTMLInputElement>('input[type="password"]', form));
+  const toggleBtn = form && q<HTMLButtonElement>("[data-rin-unlock-toggle]", form);
   const btn = form && q<HTMLButtonElement>('button[type="submit"]', form);
   const errEl = q("[data-rin-unlock-error]", box);
   const btnText = btn?.textContent ?? "";
@@ -165,6 +171,7 @@ export async function mountEntryUnlockIsland(
   const setBusy = (next: boolean) => {
     busy = next;
     if (input) input.disabled = next;
+    if (toggleBtn) toggleBtn.disabled = next;
     if (btn) {
       btn.disabled = next;
       btn.textContent = next ? tBusy : btnText;
@@ -177,14 +184,38 @@ export async function mountEntryUnlockIsland(
     errEl.hidden = !msg;
   };
 
+  const clearInvalid = () => {
+    input?.removeAttribute("aria-invalid");
+    form?.removeAttribute("data-rin-unlock-shake");
+  };
+
   // Bind submit listener synchronously before any async auto-unlock so native GET never fires.
   if (form && input && btn) {
+    if (toggleBtn) {
+      toggleBtn.addEventListener("mousedown", (ev) => {
+        ev.preventDefault();
+      });
+      toggleBtn.addEventListener("click", () => {
+        const nextShow = input.type === "password";
+        input.type = nextShow ? "text" : "password";
+        toggleBtn.setAttribute("aria-pressed", nextShow ? "true" : "false");
+        const label = toggleBtn.getAttribute(nextShow ? "data-hide-label" : "data-show-label");
+        if (label) toggleBtn.setAttribute("aria-label", label);
+      });
+    }
+
+    input.addEventListener("input", () => {
+      clearInvalid();
+      showErr("");
+    });
+
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       if (busy) return;
       const pw = input.value;
       if (!pw) return input.focus();
       setBusy(true);
+      clearInvalid();
       showErr("");
 
       const r = await post({ password: pw });
@@ -198,6 +229,10 @@ export async function mountEntryUnlockIsland(
         return applyUnlocked(box, slug, r.data);
       }
       setBusy(false);
+      input.setAttribute("aria-invalid", "true");
+      form.removeAttribute("data-rin-unlock-shake");
+      if ("offsetWidth" in form) void form.offsetWidth;
+      form.setAttribute("data-rin-unlock-shake", "1");
       showErr(r.error || tErr);
       input.focus();
       input.select();

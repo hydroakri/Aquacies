@@ -25,11 +25,13 @@ import {
 import { Router, type RouterContext } from "@openrin/contracts/router";
 import { DEFAULT_I18N_SETTINGS, SETTING_KEYS } from "@openrin/core";
 import { normalizeLocaleTag } from "@openrin/i18n/routing";
+import { replaceProseEmbedPlaceholders } from "@openrin/markdown/edge";
 import type { ServerEnv } from "@openrin/server";
-import { setCacheScope, skipD1Bookmark } from "@openrin/server/cache-scope";
+import { skipD1Bookmark } from "@openrin/server/d1-session";
 import { AppError, validateJson } from "@openrin/server/errors";
 import { checkRateLimit } from "@openrin/server/rate-limit";
 import { verifyEntryPassword } from "./entry-password.ts";
+import { buildContentEtag, matchesIfNoneMatch } from "./http-etag.ts";
 
 const DEFAULT_FEATURES: EntryFeatures = {
   hasCode: false,
@@ -212,12 +214,34 @@ export function createPublicEntriesRoutes(): Router<ServerEnv> {
       }
       const variantsByUrl: MediaVariantsLookup = batchState.variantsByUrl ?? new Map();
 
+      let unlockedHtml = rewriteResponsiveImagesInHtml(chosen.rendered_html, "lg", variantsByUrl, {
+        blurhashLookup: batchState.blurhashByUrl,
+        blurhashEnabled,
+      });
+      if (unlockedHtml.includes("data-rin-embed=")) {
+        const resolver = c.get("pluginHost")?.kernel.service("proseEmbedResolver" as never) as
+          | ((input: {
+              env: ServerEnv["Bindings"];
+              db: D1Database;
+              html: string;
+              entry: Record<string, unknown>;
+              locale: string;
+            }) => Promise<string>)
+          | undefined;
+        unlockedHtml = resolver
+          ? await resolver({
+              env: c.env,
+              db: c.get("rawDb"),
+              html: unlockedHtml,
+              entry: { id: entryRow.id, slug: entryRow.slug },
+              locale: chosen.locale,
+            })
+          : replaceProseEmbedPlaceholders(unlockedHtml, () => "");
+      }
+
       const payload: UnlockEntryResponseDTO = {
         ok: true,
-        renderedHtml: rewriteResponsiveImagesInHtml(chosen.rendered_html, "lg", variantsByUrl, {
-          blurhashLookup: batchState.blurhashByUrl,
-          blurhashEnabled,
-        }),
+        renderedHtml: unlockedHtml,
         toc: safeJson<TocItem[]>(chosen.toc_json, []),
         features: safeJson<EntryFeatures>(chosen.features_json, DEFAULT_FEATURES),
         summary: chosen.summary,
@@ -226,7 +250,6 @@ export function createPublicEntriesRoutes(): Router<ServerEnv> {
 
       c.header("Cache-Control", "private, no-store");
       c.header("Vary", "Cookie, Authorization");
-      setCacheScope(c, "none");
       skipD1Bookmark(c);
       return c.json(payload);
     },
@@ -245,8 +268,14 @@ export function createPublicEntriesRoutes(): Router<ServerEnv> {
     if (!built) {
       throw new AppError("NOT_FOUND", 404, "entries.slugNotFound", { params: { slug } });
     }
+    const body = JSON.stringify(built.entry);
+    const etag = await buildContentEtag(body);
     c.header("Cache-Control", "public, max-age=15, s-maxage=60, stale-while-revalidate=300");
-    return c.json(built.entry);
+    c.header("ETag", etag);
+    if (matchesIfNoneMatch(c.req.header("if-none-match"), etag)) {
+      return c.body(null, 304);
+    }
+    return c.body(body, 200, { "Content-Type": "application/json; charset=UTF-8" });
   });
 
   return app;

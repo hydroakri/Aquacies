@@ -111,7 +111,7 @@ English | [简体中文](./README_zh_CN.md)
 - **Zero Server Cost** — Runs natively on the **Cloudflare Workers**, **D1**, and **Queues** free tier (`max_batch_size: 1`, zero `waitUntil`). Optional R2, Workers AI, KV, Images, and Email bindings are auto-detected and preserved across deploys.
 - **Static-Site Speed** — With **Static Page Cache** (`SITE_BUCKET`) enabled, public pages, archives, and feeds are served straight from R2 via Cloudflare CDN with **0 Worker requests**, while static assets and `/admin/` go through Workers Static Assets.
 - **Rich Writing & Interaction** — Split Markdown editor with callouts, Shiki highlighting, KaTeX math, Mermaid diagrams, fullscreen tables, BlurHash placeholders, password-protected posts, optional revisions, nested comments, FTS5 search, Moments, Friend Links, and RSS/Atom/JSON feeds.
-- **Modular Plugin & Theme Ecosystem** — Ships with **9 platform core plugins + 14 built-in blog plugins** plus **Rin Classic**, and supports build-time extensions like [Shiue Theme](https://github.com/openRin/theme-shiue), [Friend Circle](https://github.com/openRin/plugin-friend-circle), [Media Shelf](https://github.com/openRin/plugin-media-shelf), [Guestbook](https://github.com/openRin/plugin-guestbook), [Now & Uses](https://github.com/openRin/plugin-now), [Blog Cards](https://github.com/openRin/plugin-blog-cards), [Post Polls](https://github.com/openRin/plugin-polls), [Shortlinks](https://github.com/openRin/plugin-shortlinks), [Reactions](https://github.com/openRin/plugin-reactions), and [Mailbox](https://github.com/openRin/plugin-mailbox).
+- **Modular Plugin & Theme Ecosystem** — Ships with **9 platform core plugins + 14 built-in blog plugins** plus **Rin Classic**, and supports build-time extensions like [Shiue Theme](https://github.com/openRin/theme-shiue), [Friend Circle](https://github.com/openRin/plugin-friend-circle), [Media Shelf](https://github.com/openRin/plugin-media-shelf), [Guestbook](https://github.com/openRin/plugin-guestbook), [Now & Uses](https://github.com/openRin/plugin-now), [Blog Cards](https://github.com/openRin/plugin-blog-cards), [Post Polls](https://github.com/openRin/plugin-polls), [Download Panels](https://github.com/openRin/plugin-downloads), [Product Showcase](https://github.com/openRin/plugin-showcase), [Shortlinks](https://github.com/openRin/plugin-shortlinks), [Reactions](https://github.com/openRin/plugin-reactions), and [Mailbox](https://github.com/openRin/plugin-mailbox).
 - **Multilingual & AI Tools** — Built-in `zh-CN`, `zh-TW`, `en`, and `ja` localization with graceful fallback, plus async AI summaries and one-click batch translation via Workers AI or OpenAI-compatible APIs.
 - **Agent-Ready (MCP)** — Scoped personal access tokens (`rin_pat_*`) and a built-in Streamable HTTP MCP server (`/api/mcp`) so AI assistants can draft posts, manage moments, moderate comments, and inspect stats directly.
 
@@ -125,7 +125,7 @@ The **only official installation method for users** is **[`openRin/rin-template`
 2. Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` under **GitHub Actions → Secrets** (optionally set `RIN_VERSION` or `SITE_DOMAIN` for Static Page Cache).
 3. Run the **Deploy** workflow and open `/admin/setup` to finish onboarding.
 
-> Migrating from Rin v0.3.x (`legacy` branch)? Follow the [v0.3.x Migration Guide](https://docs.openrin.org/en/guide/migration-v0). Prefer self-hosting? [`openRin/rin-template`](https://github.com/openRin/rin-template) also ships a ready-to-run Docker / Bun SQLite setup.
+> Migrating from Rin v0.3.x (`legacy` branch)? Follow the [v0.3.x Migration Guide](https://docs.openrin.org/en/guide/migration-v0). Prefer self-hosting? Follow the [Self-Hosting & Docker Guide](https://docs.openrin.org/en/guide/self-host) using [`openRin/rin-template`](https://github.com/openRin/rin-template).
 
 ---
 
@@ -158,7 +158,7 @@ Visit `http://localhost:4321` for the public site. To run Admin locally, either 
 
 - [Documentation Home](https://docs.openrin.org/en/)
 - [Core Features](https://docs.openrin.org/en/features)
-- [Quick Start](https://docs.openrin.org/en/guide/quick-start) · [Deploy Guide](https://docs.openrin.org/en/guide/deploy) · [User Handbook](https://docs.openrin.org/en/guide/user-handbook)
+- [Quick Start](https://docs.openrin.org/en/guide/quick-start) · [Deploy Guide](https://docs.openrin.org/en/guide/deploy) · [Self-Hosting & Docker](https://docs.openrin.org/en/guide/self-host) · [User Handbook](https://docs.openrin.org/en/guide/user-handbook)
 - [Install & Manage Plugins](https://docs.openrin.org/en/guide/plugins) · [API & MCP](https://docs.openrin.org/en/guide/api-and-mcp)
 - [Migrating from Rin v0.3.x](https://docs.openrin.org/en/guide/migration-v0)
 - [Static Page Cache](https://docs.openrin.org/en/r2-mirror) · [Architecture](https://docs.openrin.org/en/architecture)

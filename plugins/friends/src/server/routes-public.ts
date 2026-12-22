@@ -1,3 +1,4 @@
+import { sanitizeAvatarUrl, sanitizeHttpUrl } from "@openrin/blog-core";
 import {
   ApplyFriendSchema,
   BLOG_SETTING_KEYS,
@@ -8,11 +9,13 @@ import { type MediaAssetDTO, v } from "@openrin/contracts";
 import { Router } from "@openrin/contracts/router";
 import { prepareCacheEpochBumpStatement, SETTING_KEYS } from "@openrin/core";
 import { prepInsert, type TableRow } from "@openrin/db";
-import type { PluginRuntimeContext } from "@openrin/plugin-kernel/server";
-import type { StoredTurnstilePublic, TurnstileService } from "@openrin/plugin-turnstile/server";
+import type {
+  PluginRuntimeContext,
+  StoredTurnstilePublic,
+  TurnstileService,
+} from "@openrin/plugin-kernel/server";
 import type { ServerEnv } from "@openrin/server";
 import { resolveTaskQueue } from "@openrin/server/bindings";
-import { setCacheScope } from "@openrin/server/cache-scope";
 import { AppError, validationErrorResponse } from "@openrin/server/errors";
 import { rateLimit } from "@openrin/server/rate-limit";
 import { DEFAULT_STORAGE_S3, type StoredStorageConfig } from "@openrin/server/settings-store";
@@ -45,22 +48,19 @@ export function toFriendDto(row: TableRow<"friends">): FriendDTO {
 }
 
 export function validateHttpUrl(raw: string): string {
-  const parsed = new URL(raw);
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+  const sanitized = sanitizeHttpUrl(raw);
+  if (!sanitized) {
     throw new AppError("VALIDATION_ERROR", 400, "friends.httpUrlOnly");
   }
-  return parsed.toString();
+  return sanitized;
 }
 
 export function validateAvatarUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("/blob/")) {
-    return trimmed;
+  const sanitized = sanitizeAvatarUrl(raw);
+  if (!sanitized) {
+    throw new AppError("VALIDATION_ERROR", 400, "users.invalidAvatarUrl");
   }
-  if (/^https?:\/\//i.test(trimmed)) {
-    return validateHttpUrl(trimmed);
-  }
-  throw new AppError("VALIDATION_ERROR", 400, "users.invalidAvatarUrl");
+  return sanitized;
 }
 
 export function createPublicFriendsRoutes(
@@ -250,7 +250,6 @@ export function createPublicFriendsRoutes(
         }).catch(() => {});
       }
 
-      setCacheScope(c, status === "approved" ? "friends" : "none");
       return c.json({ friend: dto }, 201);
     },
   );

@@ -3,7 +3,7 @@
 [`openRin/rin-template`](https://github.com/openRin/rin-template) is the **only official installation and deployment method for users**. Your repository stays thin—just config plus `@openrin/preset-blog`—so upgrades follow your chosen release channel without maintaining upstream source code.
 
 > [!TIP]
-> For your first deploy, use the interactive wizard in [Quick Start](./quick-start.md) to pre-fill your Cloudflare API Token permissions and links. Upgrading from Rin v0.3.x? Follow [Migrating from Rin v0.3.x](./migration-v0.md).
+> For your first deploy, use the interactive wizard in [Quick Start](./quick-start.md) to pre-fill your Cloudflare API Token permissions and links. Hosting on your own VPS with Docker or Bun? See [Self-Hosting & Docker](./self-host.md). Upgrading from Rin v0.3.x? Follow [Migrating from Rin v0.3.x](./migration-v0.md).
 
 ## Deploy with the Official Template
 
@@ -69,9 +69,7 @@ Set `RIN_VERSION` under **Actions → Variables**—or switch channels and trigg
 
 | `RIN_VERSION` Value | Channel | Best For |
 | :--- | :--- | :--- |
-| `release` (or `latest`) | Stable release (npm) | Production blogs (default, recommended) |
-| `rc` | Release candidate (npm) | Final verification ahead of stable |
-| `alpha` | Alpha preview (npm) | Early testing of upcoming `release/*` builds |
+| `release` (or `latest`) | Stable release (npm) | Production blogs (default, recommended; legacy `rc`/`alpha` alias `release` monotonically) |
 | `nightly` | Daily snapshot (npm) | Automated daily build (01:30 UTC; skipped when no non-doc commits landed) |
 | `dev` | Source-built (`main`) | Built directly from `main` in CI (not published to npm); for contributors |
 | `1.0.0` (example) | Exact semver pin | Fully frozen deployments |

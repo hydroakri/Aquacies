@@ -5,23 +5,17 @@ import {
   type StaleRenderItemDTO,
   type StaleRendersResponse,
 } from "@openrin/blog-core/contracts";
-import { isMissingTableError } from "@openrin/blog-core/fast-reader";
-import { type SupportedLocale, v } from "@openrin/contracts";
+import { type RinD1Database, type SupportedLocale, v } from "@openrin/contracts";
 import { Router } from "@openrin/contracts/router";
-import {
-  hasPermission,
-  parseCacheEpochFromBatchResult,
-  prepareCacheEpochBumpStatement,
-} from "@openrin/core";
-import { prepUpdate, queryAll, sql } from "@openrin/db";
-import {
-  type MarkdownPluginHooks,
-  RENDER_VERSION,
-  renderMarkdownEdgeFallback,
-} from "@openrin/markdown/edge";
+import { hasPermission } from "@openrin/core";
+import { queryAll, sql } from "@openrin/db";
+import { type MarkdownPluginHooks, RENDER_VERSION } from "@openrin/markdown/edge";
 import type { ServerEnv } from "@openrin/server";
-import { setCacheScope } from "@openrin/server/cache-scope";
+import { resolveTaskQueue } from "@openrin/server/bindings";
 import { AppError, validationErrorResponse } from "@openrin/server/errors";
+import { createBackgroundJob, finishJob } from "@openrin/server/task-manager";
+import { enqueueTask } from "@openrin/server/task-queue";
+import { RERENDER_STALE_TASK, rerenderStaleBatch } from "./stale-renders-worker.ts";
 
 const DEFAULT_RERENDER_BATCH_SIZE = 10;
 const MIN_RERENDER_BATCH_SIZE = 1;
@@ -143,135 +137,108 @@ export function createStaleRendersRouter(
       input.targetVersion !== undefined &&
       Number.isFinite(input.targetVersion) &&
       input.targetVersion >= 1
-        ? Math.min(Math.trunc(input.targetVersion), 10000)
+        ? Math.min(Math.trunc(input.targetVersion), RENDER_VERSION)
         : RENDER_VERSION;
+    const forceMirrorFull =
+      typeof rawBody === "object" &&
+      rawBody !== null &&
+      (rawBody as { forceMirrorFull?: unknown }).forceMirrorFull === true;
 
     const db = c.get("db");
     const isAny = hasPermission(user.role, "entries:manage:any");
-    const authorFilter = isAny ? sql`` : sql` AND e.author_id = ${user.id}`;
-    const rows = await queryAll<{
-      translation_id: number;
-      entry_id: number;
-      locale: string;
-      content_md: string;
-    }>(
-      db,
-      isAny
-        ? sql`SELECT t.id AS translation_id, t.entry_id, t.locale, t.content_md FROM entry_translations t WHERE t.render_version < ${targetVersion} ORDER BY t.entry_id ASC, t.locale ASC LIMIT ${batchSize}`
-        : sql`SELECT t.id AS translation_id, e.id AS entry_id, t.locale, t.content_md FROM entry_translations t INNER JOIN entries e ON t.entry_id = e.id WHERE t.render_version < ${targetVersion}${authorFilter} ORDER BY e.id ASC, t.locale ASC LIMIT ${batchSize}`,
-    );
+    const wantBackground =
+      c.req.query("background") === "1" || c.req.query("background") === "true";
 
-    const nowIso = new Date().toISOString();
-    const markdownHooks = getMarkdownHooks?.();
-    const updateStmts: D1PreparedStatement[] = [];
-    const ftsRows: Array<{
-      translationId: number;
-      entryId: number;
-      locale: string;
-      plainText: string;
-    }> = [];
-    let processed = 0;
-    let failed = 0;
-
-    for (const row of rows) {
-      try {
-        const compiled = await renderMarkdownEdgeFallback(row.content_md, {
-          ...markdownHooks,
-          allowStyleBlocks: true,
+    if (wantBackground && resolveTaskQueue(c.env)) {
+      const countRow = isAny
+        ? await db
+            .prepare("SELECT COUNT(*) AS cnt FROM entry_translations WHERE render_version < ?")
+            .bind(targetVersion)
+            .first<{ cnt?: number }>()
+        : await db
+            .prepare(
+              "SELECT COUNT(*) AS cnt FROM entry_translations t INNER JOIN entries e ON t.entry_id = e.id WHERE t.render_version < ? AND e.author_id = ?",
+            )
+            .bind(targetVersion, user.id)
+            .first<{ cnt?: number }>();
+      const total = Number(countRow?.cnt ?? 0);
+      if (total <= 0) {
+        return c.json({
+          queued: false,
+          processed: 0,
+          failed: 0,
+          remaining: 0,
+          currentRenderVersion: targetVersion,
         });
-        updateStmts.push(
-          prepUpdate(
-            db,
-            "entry_translations",
-            {
-              rendered_html: compiled.renderedHtml,
-              toc_json: JSON.stringify(compiled.toc),
-              features_json: JSON.stringify(compiled.features),
-              render_version: compiled.renderVersion,
-              render_mode: compiled.renderMode,
-              plain_text: compiled.plainText,
-              updated_at: nowIso,
-            },
-            { entry_id: row.entry_id, locale: row.locale },
-          ),
-        );
-        if (compiled.plainText) {
-          ftsRows.push({
-            translationId: row.translation_id,
-            entryId: row.entry_id,
-            locale: row.locale,
-            plainText: compiled.plainText,
+      }
+      const dedupeKey = isAny ? RERENDER_STALE_TASK : `${RERENDER_STALE_TASK}:${user.id}`;
+      const job = await createBackgroundJob(c.get("rawDb"), {
+        type: RERENDER_STALE_TASK,
+        pluginId: "entries",
+        title: "adminEntries.taskRerenderStale",
+        permission: isAny ? "entries:manage:any" : "entries:manage:own",
+        createdBy: user.id,
+        dedupeKey,
+        total,
+        status: "queued",
+        supersedeActive: true,
+      });
+      try {
+        await enqueueTask(c.env, {
+          type: RERENDER_STALE_TASK,
+          data: {
+            targetVersion,
+            batchSize,
+            ...(isAny ? {} : { authorId: user.id }),
+            hadPublished: false,
+            ...(isAny && forceMirrorFull ? { forceMirrorFull: true } : {}),
+          },
+          ...(job ? { _job: { id: job.id, generation: job.generation, managed: true } } : {}),
+        });
+      } catch (err) {
+        if (job) {
+          await finishJob(c.get("rawDb"), job.id, "failed", {
+            error: err instanceof Error ? err.message : String(err),
           });
         }
-        processed += 1;
-      } catch {
-        failed += 1;
+        throw err;
       }
-    }
-
-    const remainingStmt = isAny
-      ? db
-          .prepare("SELECT COUNT(*) AS count FROM entry_translations t WHERE t.render_version < ?")
-          .bind(targetVersion)
-      : db
-          .prepare(
-            "SELECT COUNT(*) AS count FROM entry_translations t INNER JOIN entries e ON t.entry_id = e.id WHERE t.render_version < ? AND e.author_id = ?",
-          )
-          .bind(targetVersion, user.id);
-
-    let cacheEpoch: number | undefined;
-    let remaining = 0;
-    if (processed > 0) {
-      const epochIdx = updateStmts.length;
-      updateStmts.push(prepareCacheEpochBumpStatement(db, nowIso));
-      updateStmts.push(remainingStmt);
-      const results = await db.batch(updateStmts);
-      cacheEpoch = parseCacheEpochFromBatchResult(
-        results[epochIdx] as D1Result<{ value_json?: string }>,
+      return c.json(
+        {
+          queued: true,
+          jobId: job?.id ?? "",
+          total,
+          processed: 0,
+          failed: 0,
+          remaining: total,
+          currentRenderVersion: targetVersion,
+        },
+        202,
       );
-      const remRows = (results[epochIdx + 1]?.results ?? []) as Array<{ count?: number }>;
-      remaining = Number(remRows[0]?.count ?? 0);
-      if (ftsRows.length > 0) {
-        try {
-          const ftsResults = await db.batch(
-            ftsRows.map((item) =>
-              db
-                .prepare("UPDATE entries_fts SET plain_text = ? WHERE rowid = ?")
-                .bind(item.plainText, item.translationId),
-            ),
-          );
-          const fallbackStmts: D1PreparedStatement[] = [];
-          for (let i = 0; i < ftsRows.length; i++) {
-            if ((ftsResults[i]?.meta?.changes ?? 0) === 0) {
-              const item = ftsRows[i]!;
-              fallbackStmts.push(
-                db
-                  .prepare(
-                    "UPDATE entries_fts SET plain_text = ? WHERE entry_id = ? AND locale = ?",
-                  )
-                  .bind(item.plainText, item.entryId, item.locale),
-              );
-            }
-          }
-          if (fallbackStmts.length > 0) {
-            await db.batch(fallbackStmts);
-          }
-        } catch (err) {
-          if (!isMissingTableError(err)) throw err;
-        }
-      }
-    } else {
-      const remRow = await remainingStmt.first<{ count?: number }>();
-      remaining = Number(remRow?.count ?? 0);
     }
 
-    setCacheScope(c, processed > 0 ? "all" : "none");
+    const result = await rerenderStaleBatch(db, {
+      targetVersion,
+      batchSize,
+      authorId: isAny ? undefined : user.id,
+      markdownHooks: getMarkdownHooks?.(),
+    });
+    if (result.ftsRows.length > 0) {
+      const host = c.get("pluginHost");
+      if (host) {
+        await host.kernel.events.parallel("entry:plain-text-updated", {
+          db: db as unknown as RinD1Database,
+          rows: result.ftsRows,
+        });
+      }
+    }
+
     const payload: RerenderStaleEntriesResponse = {
-      processed,
-      failed,
-      remaining,
+      processed: result.processed,
+      failed: result.failed,
+      remaining: result.remaining,
       currentRenderVersion: targetVersion,
-      ...(cacheEpoch !== undefined ? { cacheEpoch } : {}),
+      ...(result.cacheEpoch !== undefined ? { cacheEpoch: result.cacheEpoch } : {}),
     };
     return c.json(payload);
   });

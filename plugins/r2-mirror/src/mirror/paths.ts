@@ -1,12 +1,11 @@
 import { buildEntryPath, type PostPermalinkFormat } from "@openrin/blog-core/contracts";
 import { buildLocalizedPath } from "@openrin/i18n/routing";
-import type { MirrorMutationHint } from "./types.ts";
 
 const EXACT_FILE_RE =
-  /^(?:robots\.txt|sitemap\.xml|rss\.xml|atom\.xml|feed\.json|[a-z]{2}(?:-[a-z]{2})?\/(?:rss\.xml|atom\.xml|feed\.json))$/i;
+  /^(?:robots\.txt|sitemap\.xml|sitemap\.xsl|rss\.xml|atom\.xml|feed\.json|[a-z]{2}(?:-[a-z]{2})?\/(?:rss\.xml|atom\.xml|feed\.json))$/i;
 
 export const FEED_OR_META_PATH_RE =
-  /^\/(?:robots\.txt|sitemap\.xml|rss\.xml|atom\.xml|feed\.json|[a-z]{2}(?:-[a-z]{2})?\/(?:rss\.xml|atom\.xml|feed\.json))$/i;
+  /^\/(?:robots\.txt|sitemap\.xml|sitemap\.xsl|rss\.xml|atom\.xml|feed\.json|[a-z]{2}(?:-[a-z]{2})?\/(?:rss\.xml|atom\.xml|feed\.json))$/i;
 
 export function publicPathToR2Key(pathname: string): string {
   const trimmed = pathname.replace(/^\/+/, "");
@@ -41,129 +40,6 @@ export function collectPurgeUrls(origin: string, keys: readonly string[]): strin
     }
   }
   return [...urls];
-}
-
-function readPositiveInt(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
-
-function parsePositiveIdList(raw: string): number[] {
-  const ids: number[] = [];
-  const seen = new Set<number>();
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const id = Number(trimmed);
-    if (Number.isSafeInteger(id) && id > 0 && !seen.has(id)) {
-      seen.add(id);
-      ids.push(id);
-    }
-  }
-  return ids;
-}
-
-const PLUGIN_SCOPE_ID_RE = /^[a-z0-9][a-z0-9-]{1,48}$/;
-
-export function parseCacheScopeHeader(raw: string | null): MirrorMutationHint | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (trimmed === "none" || trimmed === "full" || trimmed === "moments" || trimmed === "friends") {
-    return { scope: trimmed };
-  }
-  if (trimmed.startsWith("plugin:")) {
-    const pluginId = trimmed.slice(7);
-    if (PLUGIN_SCOPE_ID_RE.test(pluginId)) {
-      return { scope: "plugin", pluginId };
-    }
-    return null;
-  }
-  if (trimmed.startsWith("entry:")) {
-    const ids = parsePositiveIdList(trimmed.slice(6));
-    if (ids.length === 1) return { scope: "entry", entryId: ids[0] };
-    if (ids.length > 1) return { scope: "entry", entryIds: ids };
-    return { scope: "entry" };
-  }
-  if (trimmed.startsWith("comment:")) {
-    const ids = parsePositiveIdList(trimmed.slice(8));
-    if (ids.length === 1) return { scope: "comment", entryId: ids[0] };
-    if (ids.length > 1) return { scope: "comment", entryIds: ids };
-    return { scope: "comment" };
-  }
-  return null;
-}
-
-const FULL_REBUILD_PREFIXES = [
-  "/api/v1/admin/theme",
-  "/api/v1/admin/settings",
-  "/api/v1/admin/modules",
-  "/api/v1/admin/categories",
-  "/api/v1/admin/import",
-  "/api/v1/auth/profile",
-  "/api/v1/plugins/demo-mode/rollback",
-] as const;
-
-function matchesPathPrefix(pathname: string, prefix: string): boolean {
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
-}
-
-export function classifyMirrorMutation(
-  pathname: string,
-  _method: string,
-  body: Record<string, unknown> | null,
-): MirrorMutationHint {
-  if (
-    pathname.startsWith("/api/v1/admin/media") ||
-    pathname.startsWith("/api/v1/tokens") ||
-    pathname.startsWith("/api/v1/admin/plugins") ||
-    pathname.startsWith("/api/v1/admin/ai") ||
-    pathname.startsWith("/api/v1/analytics") ||
-    pathname.startsWith("/api/v1/admin/analytics") ||
-    pathname.startsWith("/api/v1/plugins/analytics-insights") ||
-    pathname === "/api/v1/admin/mirror/sync" ||
-    pathname.startsWith("/api/v1/admin/migrations") ||
-    pathname.startsWith("/api/v1/admin/notifications") ||
-    pathname.startsWith("/api/v1/admin/db-migrator") ||
-    pathname === "/api/v1/admin/entries/translate-batch" ||
-    pathname === "/api/v1/admin/entries/translate-batch/cancel" ||
-    /^\/api\/v1\/admin\/entries\/\d+\/ai-summary$/.test(pathname)
-  ) {
-    return { scope: "none" };
-  }
-  if (pathname === "/api/v1/admin/entries/batch") {
-    return { scope: "full" };
-  }
-  const entryMatch = pathname.match(/^\/api\/v1\/admin\/entries(?:\/(\d+))?/);
-  if (entryMatch) {
-    return {
-      scope: "entry",
-      entryId: readPositiveInt(body?.id) ?? (entryMatch[1] ? Number(entryMatch[1]) : undefined),
-    };
-  }
-  if (pathname.startsWith("/api/v1/comments") || pathname.startsWith("/api/v1/admin/comments")) {
-    const nested = body?.comment as Record<string, unknown> | undefined;
-    return {
-      scope: "comment",
-      entryId: readPositiveInt(body?.entryId) ?? readPositiveInt(nested?.entryId),
-    };
-  }
-  if (
-    pathname.startsWith("/api/v1/moments") ||
-    pathname.startsWith("/api/v1/admin/moments") ||
-    matchesPathPrefix(pathname, "/api/v1/admin/resources/moments")
-  ) {
-    return { scope: "moments" };
-  }
-  if (
-    pathname.startsWith("/api/v1/friends") ||
-    pathname.startsWith("/api/v1/admin/friends") ||
-    matchesPathPrefix(pathname, "/api/v1/admin/resources/friends")
-  ) {
-    return { scope: "friends" };
-  }
-  if (FULL_REBUILD_PREFIXES.some((prefix) => matchesPathPrefix(pathname, prefix))) {
-    return { scope: "full" };
-  }
-  return { scope: "none" };
 }
 
 export const MOMENTS_PAGE_SIZE = 20;
@@ -212,7 +88,7 @@ export function buildCorePaths(
   pageSize: number,
   modules: Record<string, boolean>,
 ): string[] {
-  const paths = new Set<string>(["/sitemap.xml", "/robots.txt"]);
+  const paths = new Set<string>(["/sitemap.xml", "/sitemap.xsl", "/robots.txt"]);
   const totalPages = Math.max(1, Math.ceil(totalListedPosts / Math.max(1, pageSize)));
   for (const loc of locales) {
     const lp = (p: string) => buildLocalizedPath(p, loc as never, defaultLocale as never);

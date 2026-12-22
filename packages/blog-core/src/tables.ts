@@ -47,6 +47,11 @@ declare module "@openrin/db" {
       tag_id: number;
       created_at: string;
     };
+    entry_embeds: {
+      entry_id: number;
+      embed_type: string;
+      embed_key: string;
+    };
     categories: {
       id: number;
       slug: string;
@@ -140,6 +145,27 @@ declare module "@openrin/db" {
       metric: number;
       dim_key: string;
       count: number;
+    };
+    analytics_events: {
+      id: number;
+      ts: number;
+      metric: number;
+      path: string;
+      region: string;
+      ip: string;
+      referer: string;
+    };
+    analytics_dict: {
+      id: number;
+      dim: number;
+      val: string;
+    };
+    analytics_rollups: {
+      tier: number;
+      bucket_ts: number;
+      visits: number;
+      comments: number;
+      payload: Uint8Array | ArrayBuffer | number[];
     };
   }
 }
